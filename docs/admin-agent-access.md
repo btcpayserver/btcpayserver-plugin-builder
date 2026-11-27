@@ -129,6 +129,9 @@ agent to approve listings: put the review policy in its local instructions.
 | `POST /admin/ip-bans` | `{"network":"203.0.113.7","reason":"Confirmed abuse"}`. Creates an exact IPv4/IPv6 ban, or accepts an explicit IPv6 `/64`. Duplicates preserve the original ban. |
 | `GET /admin/ip-bans` | Active IP bans with `id`, canonical `network`, reason, actor and creation time. |
 | `POST /admin/ip-bans/{banId}/revoke` | `{"reason":"False positive"}`. Removes only the IP ban; account locks and GitHub bans remain. |
+| `POST /admin/email-domain-bans` | `{"domain":"disposable.example","reason":"Disposable email provider"}`. Returns the active ban ID and canonical domain. Duplicate requests preserve the original ban and reason. |
+| `GET /admin/email-domain-bans/{banId}` | Returns the active ban with its `id`, `domain`, reason, actor and creation time. HTTP 404 after revocation or for an unknown ban. |
+| `POST /admin/email-domain-bans/{banId}/revoke` | `{"reason":"False positive"}`. Removes the domain ban independently of any account locks. HTTP 404 if the ban does not exist. |
 | `POST /admin/plugins/{pluginSlug}/builds/{buildId}/cancel` | `{"reason":"Exec in csproj"}`. HTTP 409 if the build has already finished. |
 | `PUT /admin/plugins/{pluginSlug}/visibility` | `{"visibility":"hidden","reason":"Malware report"}`; `hidden`, `unlisted` or `listed`. HTTP 409 if it already has that visibility. |
 | `POST /admin/plugins/{pluginSlug}/versions/{version}/revoke` | `{"reason":"Ships an unexplained binary"}`. Stops serving that version. HTTP 404 if it is not published. |
@@ -268,6 +271,9 @@ remain separate actions.
   forwarded-header middleware. The infra nginx appends the visitor IP to
   `X-Forwarded-For`; keep the application reachable externally only through nginx,
   as in the infra Compose. No separate proxy-IP configuration is required for IP bans.
+- **Email domain bans** refuse new registrations from the named domain and its subdomains.
+  Use the account lock and unlock endpoints separately for existing accounts. A domain ban
+  stays active until explicitly revoked using its ID.
 - **Visibility** makes the same change as the admin edit page. Hidden and unlisted plugins
   leave the public listing, and hidden ones leave update checks, but a plugin's identifier,
   version and download endpoints do not check visibility: a client that already knows a

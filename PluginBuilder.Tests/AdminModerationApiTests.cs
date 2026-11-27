@@ -366,6 +366,69 @@ public class AdminModerationApiTests(ITestOutputHelper logs) : UnitTestBase(logs
     }
 
     [Fact]
+    public async Task EmailDomainBanRequiresAdminAndStaysIndependentOfAccountLocks()
+    {
+        const string url = "/api/v1/admin/email-domain-bans";
+        await using var tester = await StartAdminServer();
+        var (admin, owner) = await AdminAndOwner(tester);
+        var (adminClient, tokenId) = await TokenClient(tester, admin);
+        using var anonymous = tester.CreateHttpClient();
+        using var ownerClient = tester.CreateHttpClient().SetBasicAuth(owner.Email!, Password);
+        await using var conn = await tester.GetService<DBConnectionFactory>().Open();
+        var originalStamp = await Stamp(conn, owner.Id);
+        var createRequest = new { domain = "MODERATION.TEST.", reason = "Disposable email provider" };
+        var revokeRequest = new { reason = "False positive" };
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(url, createRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ownerClient.PostAsJsonAsync(url, createRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await adminClient.PostAsJsonAsync(url, new { domain = owner.Email, reason = "Invalid domain" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await adminClient.PostAsJsonAsync(url, new { domain = "moderation.test", reason = " " })).StatusCode);
+        Assert.Empty(await Events(conn, "email_domain.banned"));
+
+        var response = await adminClient.PostAsJsonAsync(url, createRequest);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var created = JObject.Parse(await response.Content.ReadAsStringAsync());
+        var id = created.Value<long>("id");
+        Assert.True(id > 0);
+        Assert.Equal("moderation.test", created.Value<string>("domain"));
+        var banUrl = $"{url}/{id}";
+        var revokeUrl = $"{banUrl}/revoke";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(banUrl)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ownerClient.GetAsync(banUrl)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(revokeUrl, revokeRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ownerClient.PostAsJsonAsync(revokeUrl, revokeRequest)).StatusCode);
+
+        var duplicate = await adminClient.PostAsJsonAsync(url, new { domain = "moderation.test", reason = "Preserve the initial reason" });
+        Assert.Equal(HttpStatusCode.OK, duplicate.StatusCode);
+        Assert.Equal(id, JObject.Parse(await duplicate.Content.ReadAsStringAsync()).Value<long>("id"));
+        var ban = JObject.Parse(await adminClient.GetStringAsync(banUrl));
+        Assert.Equal(id, ban.Value<long>("id"));
+        Assert.Equal("moderation.test", ban.Value<string>("domain"));
+        Assert.Equal(createRequest.reason, ban.Value<string>("reason"));
+        Assert.Equal(admin.Id, ban.Value<string>("bannedBy"));
+        var banned = JObject.Parse(Assert.Single(await Events(conn, "email_domain.banned")));
+        Assert.Equal(id, banned.Value<long>("banId"));
+        Assert.Equal(admin.Id, banned.Value<string>("by"));
+        Assert.Equal(tokenId, banned.Value<string>("tokenId"));
+
+        var userUrl = $"/api/v1/admin/users/{owner.Id}";
+        Assert.Equal(JTokenType.Null, JObject.Parse(await adminClient.GetStringAsync(userUrl))["adminLock"]!.Type);
+        Assert.Equal(originalStamp, await Stamp(conn, owner.Id));
+        Assert.Equal(HttpStatusCode.OK, (await adminClient.PostAsJsonAsync($"{userUrl}/lock", new { reason = "Separate account decision" })).StatusCode);
+        Assert.Equal(id, JObject.Parse(await adminClient.GetStringAsync(banUrl)).Value<long>("id"));
+
+        Assert.Equal(HttpStatusCode.OK, (await adminClient.PostAsJsonAsync(revokeUrl, revokeRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await adminClient.GetAsync(banUrl)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await adminClient.PostAsJsonAsync(revokeUrl, revokeRequest)).StatusCode);
+        var revoked = JObject.Parse(Assert.Single(await Events(conn, "email_domain.ban_revoked")));
+        Assert.Equal(id, revoked.Value<long>("banId"));
+        Assert.Equal(revokeRequest.reason, revoked.Value<string>("reason"));
+        Assert.Equal(tokenId, revoked.Value<string>("tokenId"));
+        var user = JObject.Parse(await adminClient.GetStringAsync(userUrl));
+        Assert.Equal("Separate account decision", user["adminLock"]!.Value<string>("reason"));
+    }
+
+    [Fact]
     public async Task ThePipelinesStateUpdateNeverRevivesAFinishedBuild()
     {
         await using var tester = await StartAdminServer();

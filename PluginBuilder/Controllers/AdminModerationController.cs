@@ -25,7 +25,7 @@ namespace PluginBuilder.Controllers;
 [Route("api/v1/admin")]
 [Authorize(Roles = Roles.ServerAdmin, AuthenticationSchemes = PluginBuilderAuthenticationSchemes.AdminApi)]
 public class AdminModerationController(DBConnectionFactory connections, AccountModerationService moderation, EventAggregator events,
-    IOutputCacheStore outputCache, GithubIdentityService githubIdentities, IpBanService ipBans)
+    IOutputCacheStore outputCache, GithubIdentityService githubIdentities, IpBanService ipBans, EmailDomainBanService emailDomainBans)
     : ControllerBase
 {
     public const string CancelledByAdmin = AccountModerationService.CancelledByAdmin;
@@ -98,6 +98,40 @@ public class AdminModerationController(DBConnectionFactory connections, AccountM
         if (banId <= 0)
             return BadRequest(new { message = "banId must be positive." });
         return await ipBans.Revoke(banId, request.Reason.Trim(), User.FindFirstValue(ClaimTypes.NameIdentifier),
+            User.FindFirstValue(PluginBuilderAuthenticationSchemes.TokenIdClaim), cancellationToken)
+            ? Ok(new { banId, revoked = true }) : NotFound();
+    }
+
+    [HttpPost("email-domain-bans")]
+    public async Task<IActionResult> CreateEmailDomainBan(EmailDomainBanRequest request, CancellationToken cancellationToken)
+    {
+        var domain = EmailDomainBanService.NormalizeDomain(request.Domain);
+        if (domain is null)
+            return BadRequest(new { message = "Provide a valid email domain." });
+        var id = await emailDomainBans.Create(domain, request.Reason.Trim(), User.FindFirstValue(ClaimTypes.NameIdentifier),
+            User.FindFirstValue(PluginBuilderAuthenticationSchemes.TokenIdClaim), cancellationToken);
+        return Ok(new { id, domain });
+    }
+
+    [HttpGet("email-domain-bans/{banId:long}")]
+    public async Task<IActionResult> GetEmailDomainBan(long banId, CancellationToken cancellationToken)
+    {
+        if (banId <= 0)
+            return BadRequest(new { message = "banId must be positive." });
+        await using var conn = await connections.Open(cancellationToken);
+        var json = await conn.QuerySingleOrDefaultAsync<string>(new CommandDefinition("""
+            SELECT jsonb_build_object('id', id, 'domain', domain, 'reason', reason,
+              'bannedBy', banned_by, 'bannedAt', banned_at)::text FROM email_domain_bans WHERE id = @banId
+            """, new { banId }, cancellationToken: cancellationToken));
+        return json is null ? NotFound() : Ok(JObject.Parse(json));
+    }
+
+    [HttpPost("email-domain-bans/{banId:long}/revoke")]
+    public async Task<IActionResult> RevokeEmailDomainBan(long banId, ReasonRequest request, CancellationToken cancellationToken)
+    {
+        if (banId <= 0)
+            return BadRequest(new { message = "banId must be positive." });
+        return await emailDomainBans.Revoke(banId, request.Reason.Trim(), User.FindFirstValue(ClaimTypes.NameIdentifier),
             User.FindFirstValue(PluginBuilderAuthenticationSchemes.TokenIdClaim), cancellationToken)
             ? Ok(new { banId, revoked = true }) : NotFound();
     }
@@ -245,6 +279,11 @@ public class AdminModerationController(DBConnectionFactory connections, AccountM
     public sealed class IpBanRequest : ReasonRequest
     {
         [Required, MaxLength(100)] public string Network { get; set; } = "";
+    }
+
+    public sealed class EmailDomainBanRequest : ReasonRequest
+    {
+        [Required, MaxLength(253)] public string Domain { get; set; } = "";
     }
 
     private static readonly HashSet<string> Visibilities = ["hidden", "unlisted", "listed"];
