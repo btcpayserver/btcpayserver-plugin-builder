@@ -108,6 +108,8 @@ public class AdminModerationController(DBConnectionFactory connections, AccountM
         var domain = EmailDomainBanService.NormalizeDomain(request.Domain);
         if (domain is null)
             return BadRequest(new { message = "Provide a valid email domain." });
+        if (request.Reason.Contains('\0'))
+            return BadRequest(new { message = "The reason must not contain NUL characters." });
         var id = await emailDomainBans.Create(domain, request.Reason.Trim(), User.FindFirstValue(ClaimTypes.NameIdentifier),
             User.FindFirstValue(PluginBuilderAuthenticationSchemes.TokenIdClaim), cancellationToken);
         return Ok(new { id, domain });
@@ -131,6 +133,8 @@ public class AdminModerationController(DBConnectionFactory connections, AccountM
     {
         if (banId <= 0)
             return BadRequest(new { message = "banId must be positive." });
+        if (request.Reason.Contains('\0'))
+            return BadRequest(new { message = "The reason must not contain NUL characters." });
         return await emailDomainBans.Revoke(banId, request.Reason.Trim(), User.FindFirstValue(ClaimTypes.NameIdentifier),
             User.FindFirstValue(PluginBuilderAuthenticationSchemes.TokenIdClaim), cancellationToken)
             ? Ok(new { banId, revoked = true }) : NotFound();

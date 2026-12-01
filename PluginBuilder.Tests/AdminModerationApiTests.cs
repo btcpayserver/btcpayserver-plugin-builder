@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Dapper;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
@@ -401,15 +403,32 @@ public class AdminModerationApiTests(ITestOutputHelper logs) : UnitTestBase(logs
         var duplicate = await adminClient.PostAsJsonAsync(url, new { domain = "moderation.test", reason = "Preserve the initial reason" });
         Assert.Equal(HttpStatusCode.OK, duplicate.StatusCode);
         Assert.Equal(id, JObject.Parse(await duplicate.Content.ReadAsStringAsync()).Value<long>("id"));
-        var ban = JObject.Parse(await adminClient.GetStringAsync(banUrl));
-        Assert.Equal(id, ban.Value<long>("id"));
-        Assert.Equal("moderation.test", ban.Value<string>("domain"));
-        Assert.Equal(createRequest.reason, ban.Value<string>("reason"));
-        Assert.Equal(admin.Id, ban.Value<string>("bannedBy"));
         var banned = JObject.Parse(Assert.Single(await Events(conn, "email_domain.banned")));
         Assert.Equal(id, banned.Value<long>("banId"));
         Assert.Equal(admin.Id, banned.Value<string>("by"));
         Assert.Equal(tokenId, banned.Value<string>("tokenId"));
+
+        const string otherDomain = "other-moderation.test";
+        using var otherResponse = await adminClient.PostAsJsonAsync(url, new { domain = otherDomain, reason = "Separate domain" });
+        Assert.Equal(HttpStatusCode.OK, otherResponse.StatusCode);
+        var otherId = JObject.Parse(await otherResponse.Content.ReadAsStringAsync()).Value<long>("id");
+        Assert.NotEqual(id, otherId);
+        var otherBanUrl = $"{url}/{otherId}";
+        using var banDocument = JsonDocument.Parse(await adminClient.GetStringAsync(banUrl));
+        var ban = banDocument.RootElement;
+        Assert.Equal(id, ban.GetProperty("id").GetInt64());
+        Assert.Equal("moderation.test", ban.GetProperty("domain").GetString());
+        Assert.Equal(createRequest.reason, ban.GetProperty("reason").GetString());
+        Assert.Equal(admin.Id, ban.GetProperty("bannedBy").GetString());
+        var bannedAt = ban.GetProperty("bannedAt").GetString();
+        Assert.NotNull(bannedAt);
+        Assert.Matches(@"\A[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})\z", bannedAt);
+        Assert.True(DateTimeOffset.TryParse(bannedAt, CultureInfo.InvariantCulture, DateTimeStyles.None, out _));
+        var otherBan = JObject.Parse(await adminClient.GetStringAsync(otherBanUrl));
+        Assert.Equal(otherId, otherBan.Value<long>("id"));
+        Assert.Equal(otherDomain, otherBan.Value<string>("domain"));
+        using var unknown = await adminClient.GetAsync($"{url}/{long.MaxValue}");
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
 
         var userUrl = $"/api/v1/admin/users/{owner.Id}";
         Assert.Equal(JTokenType.Null, JObject.Parse(await adminClient.GetStringAsync(userUrl))["adminLock"]!.Type);
@@ -417,15 +436,45 @@ public class AdminModerationApiTests(ITestOutputHelper logs) : UnitTestBase(logs
         Assert.Equal(HttpStatusCode.OK, (await adminClient.PostAsJsonAsync($"{userUrl}/lock", new { reason = "Separate account decision" })).StatusCode);
         Assert.Equal(id, JObject.Parse(await adminClient.GetStringAsync(banUrl)).Value<long>("id"));
 
-        Assert.Equal(HttpStatusCode.OK, (await adminClient.PostAsJsonAsync(revokeUrl, revokeRequest)).StatusCode);
+        using var revokeResponse = await adminClient.PostAsJsonAsync(revokeUrl, revokeRequest);
+        Assert.Equal(HttpStatusCode.OK, revokeResponse.StatusCode);
+        var revokeResult = JObject.Parse(await revokeResponse.Content.ReadAsStringAsync());
+        Assert.Equal(id, revokeResult.Value<long>("banId"));
+        Assert.True(revokeResult.Value<bool>("revoked"));
         Assert.Equal(HttpStatusCode.NotFound, (await adminClient.GetAsync(banUrl)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await adminClient.PostAsJsonAsync(revokeUrl, revokeRequest)).StatusCode);
+        Assert.Equal(otherId, JObject.Parse(await adminClient.GetStringAsync(otherBanUrl)).Value<long>("id"));
         var revoked = JObject.Parse(Assert.Single(await Events(conn, "email_domain.ban_revoked")));
         Assert.Equal(id, revoked.Value<long>("banId"));
         Assert.Equal(revokeRequest.reason, revoked.Value<string>("reason"));
         Assert.Equal(tokenId, revoked.Value<string>("tokenId"));
         var user = JObject.Parse(await adminClient.GetStringAsync(userUrl));
         Assert.Equal("Separate account decision", user["adminLock"]!.Value<string>("reason"));
+    }
+
+    [Fact]
+    public async Task EmailDomainBanRejectsNullCharactersInReasonsWithoutChangingBans()
+    {
+        const string url = "/api/v1/admin/email-domain-bans";
+        const string invalidReason = "Invalid\0reason";
+        await using var tester = await StartAdminServer();
+        var (admin, _) = await AdminAndOwner(tester);
+        using var client = (await TokenClient(tester, admin)).Client;
+        await using var conn = await tester.GetService<DBConnectionFactory>().Open();
+
+        using var invalidCreate = await client.PostAsJsonAsync(url, new { domain = "invalid-reason.test", reason = invalidReason });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidCreate.StatusCode);
+        Assert.Equal(0, await conn.ExecuteScalarAsync<int>("SELECT count(*) FROM email_domain_bans"));
+        Assert.Empty(await Events(conn, "email_domain.banned"));
+
+        using var created = await client.PostAsJsonAsync(url, new { domain = "moderation.test", reason = "Disposable email provider" });
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var id = JObject.Parse(await created.Content.ReadAsStringAsync()).Value<long>("id");
+        var banUrl = $"{url}/{id}";
+        using var invalidRevoke = await client.PostAsJsonAsync($"{banUrl}/revoke", new { reason = invalidReason });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidRevoke.StatusCode);
+        Assert.Equal(id, JObject.Parse(await client.GetStringAsync(banUrl)).Value<long>("id"));
+        Assert.Empty(await Events(conn, "email_domain.ban_revoked"));
     }
 
     [Fact]
