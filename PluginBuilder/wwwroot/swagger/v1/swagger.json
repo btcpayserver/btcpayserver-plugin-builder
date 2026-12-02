@@ -1414,6 +1414,257 @@
         }
       }
     },
+    "/admin/email-domain-bans": {
+      "post": {
+        "tags": [
+          "Admin Agent"
+        ],
+        "summary": "Create an email domain ban",
+        "description": "Requires a current ServerAdmin account. Blocks new registrations on the domain and its subdomains until the ban is revoked. A duplicate request returns the existing ban ID and preserves the original reason.",
+        "security": [
+          {
+            "Basic": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "An active ban exists for the canonical domain.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "domain"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 1
+                    },
+                    "domain": {
+                      "type": "string",
+                      "maxLength": 253
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid email domain or missing or invalid reason."
+          },
+          "401": {
+            "description": "Authentication failed."
+          },
+          "403": {
+            "description": "Admin role required."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "domain",
+                  "reason"
+                ],
+                "properties": {
+                  "domain": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "description": "Bare email domain. Internationalized domains are normalized to ASCII."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000,
+                    "description": "Reason for the ban, recorded in the admin event."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/email-domain-bans/{banId}": {
+      "get": {
+        "tags": [
+          "Admin Agent"
+        ],
+        "summary": "Get an active email domain ban",
+        "description": "Requires a current ServerAdmin account. Use the ban ID returned by POST /admin/email-domain-bans.",
+        "security": [
+          {
+            "Basic": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "banId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The active email domain ban.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "domain",
+                    "reason",
+                    "bannedBy",
+                    "bannedAt"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 1
+                    },
+                    "domain": {
+                      "type": "string",
+                      "maxLength": 253
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "bannedBy": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "bannedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The ban ID is not positive."
+          },
+          "401": {
+            "description": "Authentication failed."
+          },
+          "403": {
+            "description": "Admin role required."
+          },
+          "404": {
+            "description": "No active ban exists with that ID."
+          }
+        }
+      }
+    },
+    "/admin/email-domain-bans/{banId}/revoke": {
+      "post": {
+        "tags": [
+          "Admin Agent"
+        ],
+        "summary": "Revoke an email domain ban",
+        "description": "Requires a current ServerAdmin account. Removes the selected domain ban for new registrations. Existing account locks are managed separately.",
+        "security": [
+          {
+            "Basic": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "banId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The email domain ban was revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "banId",
+                    "revoked"
+                  ],
+                  "properties": {
+                    "banId": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 1
+                    },
+                    "revoked": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or invalid reason or nonpositive ban ID."
+          },
+          "401": {
+            "description": "Authentication failed."
+          },
+          "403": {
+            "description": "Admin role required."
+          },
+          "404": {
+            "description": "No active ban exists with that ID."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000,
+                    "description": "Reason for revocation, recorded in the admin event."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/ip-bans": {
       "get": {
         "tags": [
