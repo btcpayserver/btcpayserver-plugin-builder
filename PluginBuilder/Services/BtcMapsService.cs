@@ -95,38 +95,6 @@ public sealed class BtcMapsService
         if (string.IsNullOrEmpty(name) || name.Length > 200)
             errors.Add(new ValidationError(nameof(request.Name), "Required, 1-200 characters."));
 
-        // Directory-lane required fields. Skip when the caller opted out of the
-        // directory submission so a btcmap-only call doesn't need to fill in
-        // unrelated directory metadata.
-        if (request.SubmitToDirectory)
-        {
-            var url = (request.Url ?? string.Empty).Trim();
-            if (string.IsNullOrEmpty(url))
-                errors.Add(new ValidationError(nameof(request.Url), "Required when SubmitToDirectory=true."));
-            else if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed) || parsed.Scheme != Uri.UriSchemeHttps)
-                errors.Add(new ValidationError(nameof(request.Url), "Must be a valid https:// URL."));
-
-            var description = (request.Description ?? string.Empty).Trim();
-            if (string.IsNullOrEmpty(description) || description.Length > 1000)
-                errors.Add(new ValidationError(nameof(request.Description), "Required when SubmitToDirectory=true. 1-1000 characters."));
-
-            var type = (request.Type ?? string.Empty).Trim();
-            if (string.IsNullOrEmpty(type) || !ValidTypes.Contains(type))
-                errors.Add(new ValidationError(nameof(request.Type),
-                    $"Required when SubmitToDirectory=true. One of: {string.Join(", ", ValidTypes)}."));
-
-            if (!string.IsNullOrWhiteSpace(request.SubType))
-            {
-                var subType = request.SubType.Trim();
-                if (string.Equals(type, "merchants", StringComparison.OrdinalIgnoreCase) &&
-                    !ValidMerchantSubTypes.Contains(subType))
-                {
-                    errors.Add(new ValidationError(nameof(request.SubType),
-                        "Invalid merchant subtype."));
-                }
-            }
-        }
-
         // Country format check applies to either lane. GLOBAL is the directory's
         // pseudonym for online-only / multi-region merchants but it is NOT a valid
         // physical-place country code for the btcmap directory map (every place
@@ -147,17 +115,6 @@ public sealed class BtcMapsService
             {
                 errors.Add(new ValidationError(nameof(request.Country),
                     "Must be ISO 3166-1 alpha-2 or GLOBAL."));
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.OnionUrl))
-        {
-            if (!Uri.TryCreate(request.OnionUrl.Trim(), UriKind.Absolute, out var onionUri) ||
-                (onionUri.Scheme != Uri.UriSchemeHttp && onionUri.Scheme != Uri.UriSchemeHttps) ||
-                !onionUri.Host.EndsWith(".onion", StringComparison.OrdinalIgnoreCase))
-            {
-                errors.Add(new ValidationError(nameof(request.OnionUrl),
-                    "Must be an http(s) .onion URL."));
             }
         }
 
@@ -186,6 +143,43 @@ public sealed class BtcMapsService
             if (string.IsNullOrEmpty(externalId) || externalId.Length > 200)
                 errors.Add(new ValidationError(nameof(request.ExternalId),
                     "Required when SubmitToBtcMap=true. 1-200 characters."));
+        }
+
+        return errors;
+    }
+
+    public IReadOnlyList<ValidationError> ValidateDirectory(BtcMapsSubmitRequest request)
+    {
+        var errors = new List<ValidationError>();
+
+        var url = (request.Url ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(url))
+            errors.Add(new ValidationError(nameof(request.Url), "Required when SubmitToDirectory=true."));
+        else if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed) || parsed.Scheme != Uri.UriSchemeHttps)
+            errors.Add(new ValidationError(nameof(request.Url), "Must be a valid https:// URL."));
+
+        var description = (request.Description ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(description) || description.Length > 1000)
+            errors.Add(new ValidationError(nameof(request.Description), "Required when SubmitToDirectory=true. 1-1000 characters."));
+
+        var type = (request.Type ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(type) || !ValidTypes.Contains(type))
+            errors.Add(new ValidationError(nameof(request.Type),
+                $"Required when SubmitToDirectory=true. One of: {string.Join(", ", ValidTypes)}."));
+
+        if (!string.IsNullOrWhiteSpace(request.SubType) &&
+            string.Equals(type, "merchants", StringComparison.OrdinalIgnoreCase) &&
+            !ValidMerchantSubTypes.Contains(request.SubType.Trim()))
+        {
+            errors.Add(new ValidationError(nameof(request.SubType), "Invalid merchant subtype."));
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.OnionUrl) &&
+            (!Uri.TryCreate(request.OnionUrl.Trim(), UriKind.Absolute, out var onionUri) ||
+             (onionUri.Scheme != Uri.UriSchemeHttp && onionUri.Scheme != Uri.UriSchemeHttps) ||
+             !onionUri.Host.EndsWith(".onion", StringComparison.OrdinalIgnoreCase)))
+        {
+            errors.Add(new ValidationError(nameof(request.OnionUrl), "Must be an http(s) .onion URL."));
         }
 
         return errors;

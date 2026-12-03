@@ -30,9 +30,9 @@ public class BtcMapsServiceTests
     };
 
     [Fact]
-    public void Validate_AcceptsMinimalDirectoryRequest()
+    public void ValidateDirectory_AcceptsMinimalDirectoryRequest()
     {
-        Assert.Empty(MakeService().Validate(MakeValid()));
+        Assert.Empty(MakeService().ValidateDirectory(MakeValid()));
     }
 
     [Fact]
@@ -52,59 +52,59 @@ public class BtcMapsServiceTests
     }
 
     [Fact]
-    public void Validate_RejectsNonHttpsUrl()
+    public void ValidateDirectory_RejectsNonHttpsUrl()
     {
         var req = MakeValid();
         req.Url = "http://plain.example";
-        Assert.Contains(MakeService().Validate(req), e => e.Path == nameof(BtcMapsSubmitRequest.Url));
+        Assert.Contains(MakeService().ValidateDirectory(req), e => e.Path == nameof(BtcMapsSubmitRequest.Url));
     }
 
     [Fact]
-    public void Validate_RejectsMissingDescription()
+    public void ValidateDirectory_RejectsMissingDescription()
     {
         var req = MakeValid();
         req.Description = null;
-        Assert.Contains(MakeService().Validate(req), e => e.Path == nameof(BtcMapsSubmitRequest.Description));
+        Assert.Contains(MakeService().ValidateDirectory(req), e => e.Path == nameof(BtcMapsSubmitRequest.Description));
     }
 
     [Fact]
-    public void Validate_RejectsOverlongDescription()
+    public void ValidateDirectory_RejectsOverlongDescription()
     {
         var req = MakeValid();
         req.Description = new string('x', 1001);
-        Assert.Contains(MakeService().Validate(req), e => e.Path == nameof(BtcMapsSubmitRequest.Description));
+        Assert.Contains(MakeService().ValidateDirectory(req), e => e.Path == nameof(BtcMapsSubmitRequest.Description));
     }
 
     [Fact]
-    public void Validate_RejectsMissingType()
+    public void ValidateDirectory_RejectsMissingType()
     {
         var req = MakeValid();
         req.Type = null;
-        Assert.Contains(MakeService().Validate(req), e => e.Path == nameof(BtcMapsSubmitRequest.Type));
+        Assert.Contains(MakeService().ValidateDirectory(req), e => e.Path == nameof(BtcMapsSubmitRequest.Type));
     }
 
     [Fact]
-    public void Validate_RejectsInvalidType()
+    public void ValidateDirectory_RejectsInvalidType()
     {
         var req = MakeValid();
         req.Type = "shops";
-        Assert.Contains(MakeService().Validate(req), e => e.Path == nameof(BtcMapsSubmitRequest.Type));
+        Assert.Contains(MakeService().ValidateDirectory(req), e => e.Path == nameof(BtcMapsSubmitRequest.Type));
     }
 
     [Fact]
-    public void Validate_RejectsInvalidMerchantSubType()
+    public void ValidateDirectory_RejectsInvalidMerchantSubType()
     {
         var req = MakeValid();
         req.SubType = "not-a-real-subtype";
-        Assert.Contains(MakeService().Validate(req), e => e.Path == nameof(BtcMapsSubmitRequest.SubType));
+        Assert.Contains(MakeService().ValidateDirectory(req), e => e.Path == nameof(BtcMapsSubmitRequest.SubType));
     }
 
     [Fact]
-    public void Validate_AcceptsValidMerchantSubType()
+    public void ValidateDirectory_AcceptsValidMerchantSubType()
     {
         var req = MakeValid();
         req.SubType = "books";
-        Assert.Empty(MakeService().Validate(req));
+        Assert.Empty(MakeService().ValidateDirectory(req));
     }
 
     [Fact]
@@ -150,29 +150,29 @@ public class BtcMapsServiceTests
     }
 
     [Fact]
-    public void Validate_AcceptsOnionHttpsUrl()
+    public void ValidateDirectory_AcceptsOnionHttpsUrl()
     {
         var req = MakeValid();
         req.OnionUrl = "https://abc123.onion";
-        Assert.Empty(MakeService().Validate(req));
+        Assert.Empty(MakeService().ValidateDirectory(req));
     }
 
     [Fact]
-    public void Validate_AcceptsOnionHttpUrl()
+    public void ValidateDirectory_AcceptsOnionHttpUrl()
     {
         // Onion v3 addresses are commonly served over http (Tor provides the transport
         // encryption); the validator allows http on a .onion host explicitly.
         var req = MakeValid();
         req.OnionUrl = "http://abc123.onion";
-        Assert.Empty(MakeService().Validate(req));
+        Assert.Empty(MakeService().ValidateDirectory(req));
     }
 
     [Fact]
-    public void Validate_RejectsNonOnionOnionUrl()
+    public void ValidateDirectory_RejectsNonOnionOnionUrl()
     {
         var req = MakeValid();
         req.OnionUrl = "https://example.com";
-        Assert.Contains(MakeService().Validate(req), e => e.Path == nameof(BtcMapsSubmitRequest.OnionUrl));
+        Assert.Contains(MakeService().ValidateDirectory(req), e => e.Path == nameof(BtcMapsSubmitRequest.OnionUrl));
     }
 
     // BTC Map import-RPC fields are mandatory only when SubmitToBtcMap=true. The
