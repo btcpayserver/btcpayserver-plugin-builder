@@ -41,38 +41,7 @@ public sealed class BtcMapsController(
         }
 
         var correlationId = Guid.NewGuid().ToString("N");
-        BtcMapsDirectoryResult? directory = null;
         BtcMapsBtcMapResult? btcMap = null;
-
-        if (request.SubmitToDirectory)
-        {
-            try
-            {
-                directory = await btcMapsService.SubmitToDirectoryAsync(request, cancellationToken);
-            }
-            catch (BtcMapsService.DirectoryTokenMissingException ex)
-            {
-                logger.LogError(ex, "BTCMaps directory submission rejected: token not configured (correlationId={CorrelationId})", correlationId);
-                return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "directory-not-configured", correlationId });
-            }
-            catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
-            {
-                logger.LogInformation(ex, "BTCMaps directory submission cancelled by caller (correlationId={CorrelationId})", correlationId);
-                throw;
-            }
-            catch (OperationCanceledException ex)
-            {
-                logger.LogError(ex, "BTCMaps directory submission timed out upstream (correlationId={CorrelationId}) for {Name} ({Url})",
-                    correlationId, request.Name, request.Url);
-                return StatusCode(StatusCodes.Status504GatewayTimeout, new { error = "directory-upstream-timeout", correlationId });
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "BTCMaps directory submission failed (correlationId={CorrelationId}) for {Name} ({Url})",
-                    correlationId, request.Name, request.Url);
-                return StatusCode(StatusCodes.Status502BadGateway, new { error = "directory-upstream-failed", correlationId });
-            }
-        }
 
         if (request.SubmitToBtcMap)
         {
@@ -101,6 +70,51 @@ public sealed class BtcMapsController(
                 logger.LogError(ex, "BTCMaps import submission failed (correlationId={CorrelationId}) for {Name} ({Url})",
                     correlationId, request.Name, request.Url);
                 return StatusCode(StatusCodes.Status502BadGateway, new { error = "btcmap-upstream-failed", correlationId });
+            }
+        }
+
+        BtcMapsDirectoryResult? directory = null;
+        if (request.SubmitToDirectory && btcMap is not null && btcMapsService.ValidateDirectory(request).Count > 0)
+        {
+            directory = new BtcMapsDirectoryResult { Skipped = "directory-validation-failed" };
+        }
+        else if (request.SubmitToDirectory)
+        {
+            (int Status, string Code)? directoryFailure = null;
+            try
+            {
+                directory = await btcMapsService.SubmitToDirectoryAsync(request, cancellationToken);
+            }
+            catch (BtcMapsService.DirectoryTokenMissingException ex)
+            {
+                logger.Log(btcMap is null ? LogLevel.Error : LogLevel.Information, ex,
+                    "BTCMaps directory submission rejected: token not configured (correlationId={CorrelationId})", correlationId);
+                directoryFailure = (StatusCodes.Status503ServiceUnavailable, "directory-not-configured");
+            }
+            catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+            {
+                logger.LogInformation(ex, "BTCMaps directory submission cancelled by caller (correlationId={CorrelationId})", correlationId);
+                throw;
+            }
+            catch (OperationCanceledException ex)
+            {
+                logger.LogError(ex, "BTCMaps directory submission timed out upstream (correlationId={CorrelationId}) for {Name} ({Url})",
+                    correlationId, request.Name, request.Url);
+                directoryFailure = (StatusCodes.Status504GatewayTimeout, "directory-upstream-timeout");
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "BTCMaps directory submission failed (correlationId={CorrelationId}) for {Name} ({Url})",
+                    correlationId, request.Name, request.Url);
+                directoryFailure = (StatusCodes.Status502BadGateway, "directory-upstream-failed");
+            }
+
+            if (directoryFailure is { } failure)
+            {
+                if (btcMap is null)
+                    return StatusCode(failure.Status, new { error = failure.Code, correlationId });
+
+                directory = new BtcMapsDirectoryResult { Skipped = failure.Code };
             }
         }
 

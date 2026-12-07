@@ -1,6 +1,7 @@
+using System.Net;
 using System.Net.Http;
+using System.Text.Json;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using PluginBuilder.APIModels;
 using PluginBuilder.Services;
@@ -10,9 +11,9 @@ namespace PluginBuilder.Tests;
 
 public class BtcMapsServiceTests
 {
-    private sealed class StubHttpClientFactory : IHttpClientFactory
+    private sealed class StubHttpClientFactory(HttpClient? client = null) : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name) => new HttpClient();
+        public HttpClient CreateClient(string name) => client ?? new HttpClient();
     }
 
     private static BtcMapsService MakeService() =>
@@ -285,11 +286,51 @@ public class BtcMapsServiceTests
         Assert.Contains(MakeService().Validate(req), e => e.Path == nameof(BtcMapsSubmitRequest.ExternalId));
     }
 
-    private static BtcMapsService MakeServiceWithConfig(IDictionary<string, string?> config) =>
+    private static BtcMapsService MakeServiceWithConfig(IDictionary<string, string?> config, HttpClient? client = null) =>
         new BtcMapsService(
             configuration: new ConfigurationBuilder().AddInMemoryCollection(config).Build(),
-            httpClientFactory: new StubHttpClientFactory(),
+            httpClientFactory: new StubHttpClientFactory(client),
             logger: NullLogger<BtcMapsService>.Instance);
+
+    [Theory]
+    [InlineData("https://goodshop.example/Coffee Shop", "https://goodshop.example/Coffee%20Shop")]
+    [InlineData("https://goodshop.example/Coffee%20Shop", "https://goodshop.example/Coffee%20Shop")]
+    [InlineData("http://goodshop.example", "http://goodshop.example")]
+    [InlineData(null, null)]
+    public async Task SubmitToBtcMapAsync_UsesValidOptionalWebsite(string? input, string? expected)
+    {
+        using var handler = new BtcMapRpcHandler();
+        using var client = new HttpClient(handler);
+        var service = MakeServiceWithConfig(new Dictionary<string, string?>
+        {
+            ["BTCMAPS:BtcMapImportToken"] = "test-token"
+        }, client);
+        var request = MakeValidBtcMap();
+        request.SubmitToDirectory = false;
+        request.Url = input;
+
+        Assert.Empty(service.Validate(request));
+        var result = await service.SubmitToBtcMapAsync(request);
+
+        Assert.Equal(42L, result.Id);
+        using var payload = JsonDocument.Parse(Assert.IsType<string>(handler.RequestBody));
+        var extraFields = payload.RootElement.GetProperty("params").GetProperty("extra_fields");
+        if (expected is null)
+            Assert.False(extraFields.TryGetProperty("website", out _));
+        else
+            Assert.Equal(expected, extraFields.GetProperty("website").GetString());
+    }
+
+    private sealed class BtcMapRpcHandler : HttpMessageHandler
+    {
+        public string? RequestBody { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"result":{"id":42}}""") };
+        }
+    }
 
     [Fact]
     public async System.Threading.Tasks.Task SubmitToBtcMapAsync_RejectsHttpEndpoint()
