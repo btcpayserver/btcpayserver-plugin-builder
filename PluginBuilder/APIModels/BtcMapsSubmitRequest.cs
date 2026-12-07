@@ -38,9 +38,8 @@ public sealed class BtcMapsSubmitRequest
     public bool? AcceptsOnchain { get; set; }
     public bool? AcceptsLightning { get; set; }
 
-    // Routing flags. Default-true preserves the existing call-site semantics
-    // for SubmitToDirectory; SubmitToBtcMap defaults false so callers must
-    // opt in to the new path.
+    // When both are true, the Directory is attempted after a successful BTC Map submission.
+    // The defaults preserve existing Directory callers that omit both flags.
     public bool SubmitToDirectory { get; set; } = true;
     public bool SubmitToBtcMap { get; set; }
 }

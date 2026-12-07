@@ -118,11 +118,19 @@ public sealed class BtcMapsService
             }
         }
 
+        if (request.SubmitToDirectory && !request.SubmitToBtcMap)
+            errors.AddRange(ValidateDirectory(request));
+
         // BTC Map import RPC fields become mandatory only when the caller
         // opts into that lane via SubmitToBtcMap=true. Directory-only callers
         // (the existing PR #224 shape) are unaffected.
         if (request.SubmitToBtcMap)
         {
+            if (!string.IsNullOrWhiteSpace(request.Url) && ParseBtcMapWebsite(request.Url) is null)
+            {
+                errors.Add(new ValidationError(nameof(request.Url), "Must be a valid http:// or https:// URL."));
+            }
+
             if (!request.Lat.HasValue || request.Lat.Value is < -90 or > 90 || double.IsNaN(request.Lat.Value))
                 errors.Add(new ValidationError(nameof(request.Lat),
                     "Required when SubmitToBtcMap=true. Must be in [-90, 90]."));
@@ -185,6 +193,18 @@ public sealed class BtcMapsService
         return errors;
     }
 
+    private static Uri? ParseBtcMapWebsite(string? url)
+    {
+        if (Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var website) &&
+            (website.Scheme == Uri.UriSchemeHttp || website.Scheme == Uri.UriSchemeHttps) &&
+            !string.IsNullOrEmpty(website.Host))
+        {
+            return website;
+        }
+
+        return null;
+    }
+
     public async Task<BtcMapsBtcMapResult> SubmitToBtcMapAsync(
         BtcMapsSubmitRequest request,
         CancellationToken cancellationToken = default)
@@ -215,7 +235,11 @@ public sealed class BtcMapsService
         // convention for granular OSM tags (osm:addr:*).
         var extraFields = new Dictionary<string, object?>();
         // First-class btcmap fields (plain keys per rest/v4/places.md).
-        if (!string.IsNullOrWhiteSpace(request.Url)) extraFields["website"] = request.Url.Trim();
+        if (ParseBtcMapWebsite(request.Url) is { } website)
+        {
+            // Older listings can contain a URL with an unescaped path.
+            extraFields["website"] = website.IsWellFormedOriginalString() ? website.OriginalString : website.AbsoluteUri;
+        }
         if (!string.IsNullOrWhiteSpace(request.Description)) extraFields["description"] = request.Description.Trim();
         if (!string.IsNullOrWhiteSpace(request.Phone)) extraFields["phone"] = request.Phone.Trim();
         if (!string.IsNullOrWhiteSpace(request.Email)) extraFields["email"] = request.Email.Trim();
