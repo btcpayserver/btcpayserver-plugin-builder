@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   application:
-    runs-on: ubuntu-latest
+    # Playwright 1.58.1 requires a supported Ubuntu release to install Chromium.
+    runs-on: ubuntu-24.04
     env:
       CI: true
 
@@ -83,7 +84,7 @@ jobs:
         run: docker compose -f PluginBuilder.Tests/docker-compose.yml down --volumes
 
   executor:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CI: true
 
