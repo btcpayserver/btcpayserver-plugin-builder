@@ -64,6 +64,18 @@ jobs:
         name: Start Docker dependencies
         run: docker compose -f PluginBuilder.Tests/docker-compose.yml up -d postgres azureblob mailpit
 
+      - name: Wait for PostgreSQL
+        run: |
+          if ! timeout --kill-after=5s 60s bash -c '
+            until docker compose -f PluginBuilder.Tests/docker-compose.yml exec -T postgres \
+              pg_isready -q -h 127.0.0.1 -U postgres; do
+              sleep 1
+            done
+          '; then
+            echo '::error::PostgreSQL did not accept TCP connections within 60 seconds.'
+            exit 1
+          fi
+
       - name: Run tests without a build executor
         env:
           GITHUB_TOKEN: ${{ github.token }}
