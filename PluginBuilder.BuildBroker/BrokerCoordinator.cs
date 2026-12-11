@@ -115,10 +115,10 @@ public sealed class BrokerCoordinator(
             lease.Token.ThrowIfCancellationRequested();
             var environment = staged.BuildEnvironment.ToString(Formatting.None);
             var hash = staged.BuildEnvironment["buildHash"]?.Value<string>();
-            // The sandbox validated each field; provenance fields it added can still exceed the bound.
-            if (Encoding.UTF8.GetByteCount(environment) > BuildPolicy.MaxBuildMetadataBytes ||
-                Encoding.UTF8.GetByteCount(staged.ManifestJson) > BuildPolicy.MaxBuildMetadataBytes)
-                throw new InvalidOperationException("Invalid staged metadata.");
+            // Reject unusable metadata before retaining a successful result. The app
+            // consumes a cleaned failure through status and releases the broker slot.
+            BuildBrokerProtocol.ParseMetadataObject(environment).Dispose();
+            BuildBrokerProtocol.ParseMetadataObject(staged.ManifestJson).Dispose();
             // Copy into a broker-only, bounded anonymous file, never mounted into a sandbox.
             // Unlink immediately: the open handle survives sandbox cleanup, but not a broker crash.
             var resultPath = Path.Combine(Path.GetTempPath(), $"pb-result-{Guid.NewGuid():N}");

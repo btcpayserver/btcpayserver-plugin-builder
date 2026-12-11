@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
+using System.Text.Json;
 using PluginBuilder.Builds.Services;
 
 namespace PluginBuilder.Builds.BuildBroker;
@@ -16,6 +17,19 @@ public static class BuildBrokerProtocol
     // surrounding JSON escapes characters. Keep the wire envelope bounded too.
     public const int MaximumStatusBytes = 16 * 1024 * 1024;
     public const long MaximumArtifactBytes = 256L * 1024 * 1024;
+
+    public static JsonDocument ParseMetadataObject(string json)
+    {
+        if (Encoding.UTF8.GetByteCount(json) > BuildPolicy.MaxBuildMetadataBytes)
+            throw new JsonException("Build metadata exceeds the size limit.");
+
+        var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 32 });
+        if (document.RootElement.ValueKind == JsonValueKind.Object)
+            return document;
+
+        document.Dispose();
+        throw new JsonException("Build metadata must be a JSON object.");
+    }
 
     // The web app and the broker share one 256-bit lowercase hex secret. IO failures
     // propagate so each side keeps its own error handling.
