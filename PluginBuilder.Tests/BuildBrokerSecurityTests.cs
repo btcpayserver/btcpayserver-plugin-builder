@@ -380,7 +380,7 @@ public class BuildBrokerSecurityTests
 
         const int rejectedBuildId = 100;
         var validManifest = fixture.Sandbox.ManifestJson;
-        fixture.Sandbox.ManifestJson = "[]";
+        fixture.Sandbox.ManifestJson = BuildBrokerProtocolTests.CreateMetadataAboveDepthLimit();
         var rejectedLease = await fixture.Submit(rejectedBuildId);
         await Eventually(async () =>
         {

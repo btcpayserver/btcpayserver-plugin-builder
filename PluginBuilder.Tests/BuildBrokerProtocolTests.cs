@@ -19,9 +19,11 @@ public class BuildBrokerProtocolTests
     [Fact]
     public void ParseMetadataObjectRejectsDepthAboveLimit()
     {
-        var json = CreateNestedObject(MaximumDepth + 1);
+        var json = CreateMetadataAboveDepthLimit();
         Assert.ThrowsAny<JsonException>(() => BuildBrokerProtocol.ParseMetadataObject(json));
     }
+
+    internal static string CreateMetadataAboveDepthLimit() => CreateNestedObject(MaximumDepth + 1);
 
     private static string CreateNestedObject(int depth)
     {
