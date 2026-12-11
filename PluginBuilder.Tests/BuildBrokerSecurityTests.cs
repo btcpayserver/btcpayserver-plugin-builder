@@ -367,6 +367,43 @@ public class BuildBrokerSecurityTests
         await fixture.Submit(97);
     }
 
+    [Fact]
+    public async Task RejectedStagedManifestReleasesLeaseWhenFailureIsRead()
+    {
+        await using var fixture = await BrokerFixture.Start();
+        fixture.Sandbox.CompleteImmediately = true;
+        for (var i = 0; i < BuildPolicy.MaxConcurrentBuilds - 1; i++)
+        {
+            var lease = await fixture.Submit(i);
+            using var result = await fixture.WaitForResult(lease);
+        }
+
+        const int rejectedBuildId = 100;
+        var validManifest = fixture.Sandbox.ManifestJson;
+        fixture.Sandbox.ManifestJson = "[]";
+        var rejectedLease = await fixture.Submit(rejectedBuildId);
+        await Eventually(async () =>
+        {
+            var status = await fixture.Client.GetFromJsonAsync<BrokerBuildStatus>($"/v1/builds/{rejectedLease}");
+            Assert.NotNull(status);
+            if (status.State is "preparing" or "running")
+                return false;
+
+            Assert.Equal("failed", status.State);
+            Assert.Null(status.Result);
+            return true;
+        });
+
+        var rejectedBuild = fixture.Sandbox.Prepared[rejectedBuildId];
+        Assert.True(rejectedBuild.IsDisposed);
+        Assert.False(File.Exists(rejectedBuild.ArtifactPath));
+        using var consumed = await fixture.Client.GetAsync($"/v1/builds/{rejectedLease}");
+        Assert.Equal(HttpStatusCode.NotFound, consumed.StatusCode);
+
+        fixture.Sandbox.ManifestJson = validManifest;
+        await fixture.Submit(rejectedBuildId + 1);
+    }
+
 
     [Theory]
     [InlineData("expiry", false)]
