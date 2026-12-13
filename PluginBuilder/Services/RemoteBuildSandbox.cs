@@ -371,18 +371,14 @@ public sealed class RemoteBuildSandbox : IBuildSandbox, IDisposable
         private async Task<StagedBuildOutput> DownloadResultAsync(BrokerBuildResult result, CancellationToken token)
         {
             if (result.BuildEnvironmentJson is null || result.ManifestJson is null ||
-                Encoding.UTF8.GetByteCount(result.BuildEnvironmentJson) > BuildPolicy.MaxBuildMetadataBytes ||
-                Encoding.UTF8.GetByteCount(result.ManifestJson) > BuildPolicy.MaxBuildMetadataBytes ||
                 !BuildPolicy.IsSafeAssemblyName(result.AssemblyName) ||
                 result.ArtifactLength is <= 0 or > BuildBrokerProtocol.MaximumArtifactBytes || !BuildPolicy.IsSha256Hex(result.ArtifactSha256))
                 throw ProtocolError();
             JObject environment;
             try
             {
-                using var parsed = JsonDocument.Parse(result.BuildEnvironmentJson, new JsonDocumentOptions { MaxDepth = 32 });
-                using var manifest = JsonDocument.Parse(result.ManifestJson, new JsonDocumentOptions { MaxDepth = 32 });
-                if (parsed.RootElement.ValueKind != JsonValueKind.Object || manifest.RootElement.ValueKind != JsonValueKind.Object)
-                    throw ProtocolError();
+                using var parsed = BuildBrokerProtocol.ParseMetadataObject(result.BuildEnvironmentJson);
+                BuildBrokerProtocol.ParseMetadataObject(result.ManifestJson).Dispose();
                 environment = JObject.Parse(result.BuildEnvironmentJson);
                 if (environment["assemblyName"]?.Value<string>() != result.AssemblyName ||
                     environment["buildHash"]?.Value<string>() != result.ArtifactSha256 ||
