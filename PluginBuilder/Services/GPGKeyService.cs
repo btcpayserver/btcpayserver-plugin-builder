@@ -11,6 +11,9 @@ namespace PluginBuilder.Services;
 
 public class GPGKeyService(DBConnectionFactory connectionFactory)
 {
+    public const int MaxDetachedSignatureBytes = 16 * 1024;
+    public const string DetachedSignatureTooLargeError = "GPG signature must be 16 KiB or less";
+
     public bool ValidateArmouredPublicKey(string publicKey, out string message, out PgpKeyViewModel? vm)
     {
         vm = null;
@@ -107,6 +110,8 @@ public class GPGKeyService(DBConnectionFactory connectionFactory)
         {
             if (signatureBytes is not { Length: > 0 })
                 return new SignatureProofResponse(false, "Signature data is required");
+            if (signatureBytes.Length > MaxDetachedSignatureBytes)
+                return new SignatureProofResponse(false, DetachedSignatureTooLargeError);
 
             var publicKey = await GetPluginOwnerPublicKeys(pluginslug, userId);
             if (string.IsNullOrEmpty(publicKey))
@@ -114,29 +119,22 @@ public class GPGKeyService(DBConnectionFactory connectionFactory)
             if (publicKey.Length > PgpKeyViewModel.MaxArmouredPublicKeyLength)
                 return new SignatureProofResponse(false, PgpKeyViewModel.PublicKeyTooLargeError);
 
-            using var decodedStream = PgpUtilities.GetDecoderStream(new MemoryStream(signatureBytes));
-
-            var sigFact = new PgpObjectFactory(decodedStream);
-            PgpSignatureList? sigList = null;
-            object? obj;
-            while ((obj = sigFact.NextPgpObject()) != null)
+            using var signatureStream = new MemoryStream(signatureBytes, writable: false);
+            using var decodedStream = PgpUtilities.GetDecoderStream(signatureStream);
+            using var packets = new BcpgInputStream(decodedStream);
+            var tag = packets.NextPacketTag();
+            // RFC 9580 §4.3 assigns tags 40–63 to non-critical packets.
+            while (tag is PacketTag.Marker or PacketTag.Padding || (int)tag is >= 40 and <= 63)
             {
-                switch (obj)
-                {
-                    case PgpSignatureList list:
-                        sigList = list;
-                        break;
-
-                    case PgpCompressedData compressed:
-                        sigFact = new PgpObjectFactory(compressed.GetDataStream());
-                        continue;
-                }
-
-                if (sigList != null)
-                    break;
+                packets.ReadPacket();
+                tag = packets.NextPacketTag();
             }
 
-            if (sigList == null || sigList.Count == 0)
+            // A detached signature uses signature packets directly (RFC 9580 §10.4).
+            // Check the tag before asking the factory to materialize a packet.
+            if (tag != PacketTag.Signature)
+                return new SignatureProofResponse(false, "Expected a detached GPG signature (.asc or .sig)");
+            if (new PgpObjectFactory(packets).NextPgpObject() is not PgpSignatureList { Count: > 0 } sigList)
                 return new SignatureProofResponse(false, "No signature found in the provided data");
 
             var signature = sigList[0];

@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using Org.BouncyCastle.Bcpg;
+using Org.BouncyCastle.Bcpg.OpenPgp;
 using PluginBuilder.DataModels;
 using PluginBuilder.Services;
 using PluginBuilder.Tests.TestData;
@@ -57,6 +59,85 @@ public class GPGKeyServiceTests(ITestOutputHelper logs) : UnitTestBase(logs)
         var result = Assert.Single(results);
         Assert.Equal(PgpKeyViewModel.PublicKeyTooLargeError, result.ErrorMessage);
         Assert.Contains(nameof(PgpKeyViewModel.PublicKey), result.MemberNames);
+    }
+
+    [Fact]
+    public async Task VerifyDetachedSignatureRejectsOversizedInputBeforeKeyLookup()
+    {
+        var service = new GPGKeyService(null!);
+        var signature = new byte[GPGKeyService.MaxDetachedSignatureBytes + 1];
+
+        var result = await service.VerifyDetachedSignature("test-plugin", "test-user", [], signature);
+
+        Assert.False(result.valid);
+        Assert.Null(result.proof);
+        Assert.Equal(GPGKeyService.DetachedSignatureTooLargeError, result.message);
+    }
+
+    [Fact]
+    public async Task VerifyDetachedSignatureAcceptsLeadingUnknownNoncriticalPacket()
+    {
+        await using var tester = Create();
+        tester.ReuseDatabase = false;
+        await tester.Start();
+
+        var (keyPair, publicKey) = GpgTestData.CreateSigningKey();
+        var userId = await tester.CreateFakeUserAsync();
+        const string pluginSlug = "gpg-noncritical-packet";
+        await using var conn = await tester.GetService<DBConnectionFactory>().Open();
+        Assert.True(await conn.NewPlugin(pluginSlug, userId));
+        await conn.SetAccountDetailSettings(new AccountSettings
+        {
+            GPGKey = new PgpKeyViewModel { PublicKey = publicKey }
+        }, userId);
+
+        var message = "Example release manifest"u8.ToArray();
+        var signature = GpgTestData.SignDetached(keyPair, message);
+
+        const PacketTag UnassignedNoncriticalTag = (PacketTag)40;
+        var optionalData = "Example optional data"u8.ToArray();
+        using var prefix = new MemoryStream();
+        using (var packet = new BcpgOutputStream(prefix, UnassignedNoncriticalTag, optionalData.Length, oldFormat: false))
+            packet.Write(optionalData);
+        byte[] signatureWithOptionalPacket = [.. prefix.ToArray(), .. signature];
+
+        var result = await tester.GetService<GPGKeyService>()
+            .VerifyDetachedSignature(pluginSlug, userId, message, signatureWithOptionalPacket);
+
+        Assert.True(result.valid, result.message);
+        Assert.NotNull(result.proof);
+        Assert.Equal(Convert.ToHexString(keyPair.PublicKey.GetFingerprint()), result.proof.Fingerprint);
+    }
+
+    [Fact]
+    public async Task VerifyDetachedSignatureRejectsAnOpenPgpContainer()
+    {
+        await using var tester = Create();
+        tester.ReuseDatabase = false;
+        await tester.Start();
+
+        var userId = await tester.CreateFakeUserAsync();
+        const string pluginSlug = "gpg-container";
+        await using var conn = await tester.GetService<DBConnectionFactory>().Open();
+        Assert.True(await conn.NewPlugin(pluginSlug, userId));
+        await conn.SetAccountDetailSettings(new AccountSettings
+        {
+            GPGKey = new PgpKeyViewModel { PublicKey = GpgTestData.SamplePublicKey }
+        }, userId);
+
+        using var fixture = new MemoryStream(GpgTestData.GetEmbeddedSignatureBytes());
+        using var detachedSignature = PgpUtilities.GetDecoderStream(fixture);
+        using var output = new MemoryStream();
+        var container = new PgpCompressedDataGenerator(CompressionAlgorithmTag.Uncompressed);
+        using (var stream = container.Open(output))
+            detachedSignature.CopyTo(stream);
+
+        var result = await tester.GetService<GPGKeyService>()
+            .VerifyDetachedSignature(pluginSlug, userId, [], output.ToArray());
+
+        Assert.False(result.valid);
+        Assert.Null(result.proof);
+        Assert.Equal("Expected a detached GPG signature (.asc or .sig)", result.message);
     }
 
     [Fact]

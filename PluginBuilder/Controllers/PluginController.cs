@@ -598,6 +598,11 @@ public class PluginController(
                     TempData[TempDataConstant.WarningMessage] = "Please upload a valid GPG signature file (.asc or .sig)";
                     return RedirectToAction(nameof(Version), new { pluginSlug = pluginSlug.ToString(), version = version.ToString() });
                 }
+                if (signatureFile.Length > GPGKeyService.MaxDetachedSignatureBytes)
+                {
+                    return HandleVersionLifecycleFailure(pluginSlug, version, VersionLifecycleResult.Fail(
+                        VersionLifecycleFailureCode.SignatureVerificationFailed, GPGKeyService.DetachedSignatureTooLargeError));
+                }
 
                 var signatureBytes = await ReadFormFileBytes(signatureFile);
                 var signReleaseResult = await versionLifecycleService.ReleaseAsync(pluginSlug, version, userManager.GetUserId(User)!, signatureBytes);
