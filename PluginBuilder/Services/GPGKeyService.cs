@@ -123,7 +123,8 @@ public class GPGKeyService(DBConnectionFactory connectionFactory)
             using var decodedStream = PgpUtilities.GetDecoderStream(signatureStream);
             using var packets = new BcpgInputStream(decodedStream);
             var tag = packets.NextPacketTag();
-            while (tag is PacketTag.Marker or PacketTag.Padding)
+            // RFC 9580 §4.3 assigns tags 40–63 to non-critical packets.
+            while (tag is PacketTag.Marker or PacketTag.Padding || (int)tag is >= 40 and <= 63)
             {
                 packets.ReadPacket();
                 tag = packets.NextPacketTag();

@@ -75,6 +75,41 @@ public class GPGKeyServiceTests(ITestOutputHelper logs) : UnitTestBase(logs)
     }
 
     [Fact]
+    public async Task VerifyDetachedSignatureAcceptsLeadingUnknownNoncriticalPacket()
+    {
+        await using var tester = Create();
+        tester.ReuseDatabase = false;
+        await tester.Start();
+
+        var (keyPair, publicKey) = GpgTestData.CreateSigningKey();
+        var userId = await tester.CreateFakeUserAsync();
+        const string pluginSlug = "gpg-noncritical-packet";
+        await using var conn = await tester.GetService<DBConnectionFactory>().Open();
+        Assert.True(await conn.NewPlugin(pluginSlug, userId));
+        await conn.SetAccountDetailSettings(new AccountSettings
+        {
+            GPGKey = new PgpKeyViewModel { PublicKey = publicKey }
+        }, userId);
+
+        var message = "Example release manifest"u8.ToArray();
+        var signature = GpgTestData.SignDetached(keyPair, message);
+
+        const PacketTag UnassignedNoncriticalTag = (PacketTag)40;
+        var optionalData = "Example optional data"u8.ToArray();
+        using var prefix = new MemoryStream();
+        using (var packet = new BcpgOutputStream(prefix, UnassignedNoncriticalTag, optionalData.Length, oldFormat: false))
+            packet.Write(optionalData);
+        byte[] signatureWithOptionalPacket = [.. prefix.ToArray(), .. signature];
+
+        var result = await tester.GetService<GPGKeyService>()
+            .VerifyDetachedSignature(pluginSlug, userId, message, signatureWithOptionalPacket);
+
+        Assert.True(result.valid, result.message);
+        Assert.NotNull(result.proof);
+        Assert.Equal(Convert.ToHexString(keyPair.PublicKey.GetFingerprint()), result.proof.Fingerprint);
+    }
+
+    [Fact]
     public async Task VerifyDetachedSignatureRejectsAnOpenPgpContainer()
     {
         await using var tester = Create();

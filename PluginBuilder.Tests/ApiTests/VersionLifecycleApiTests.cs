@@ -5,9 +5,13 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
 using PluginBuilder.APIModels;
+using PluginBuilder.DataModels;
 using PluginBuilder.Events;
 using PluginBuilder.Services;
+using PluginBuilder.Tests.TestData;
+using PluginBuilder.Util;
 using PluginBuilder.Util.Extensions;
+using PluginBuilder.ViewModels;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -98,6 +102,47 @@ public class VersionLifecycleApiTests(ITestOutputHelper logs) : UnitTestBase(log
     }
 
     [Fact]
+    public async Task ReleaseAcceptsValidBase64SignatureAndPersistsProof()
+    {
+        await using var tester = Create();
+        tester.ReuseDatabase = false;
+        await tester.Start();
+
+        var scenario = await CreatePublishedPluginScenarioAsync(tester);
+        var (keyPair, publicKey) = GpgTestData.CreateSigningKey();
+        string manifestHash;
+        await using (var conn = await tester.GetService<DBConnectionFactory>().Open())
+        {
+            Assert.True(await conn.SetPluginSettings(new PluginSlug(scenario.PluginSlug), new PluginSettings
+            {
+                RequireGPGSignatureForRelease = true
+            }));
+            await conn.SetAccountDetailSettings(new AccountSettings
+            {
+                GPGKey = new PgpKeyViewModel { PublicKey = publicKey }
+            }, scenario.OwnerId);
+
+            var manifest = await conn.QuerySingleAsync<string>(
+                "SELECT manifest_info::text FROM builds WHERE plugin_slug = @pluginSlug AND id = @buildId",
+                new { pluginSlug = scenario.PluginSlug, buildId = scenario.FullBuildId.BuildId });
+            manifestHash = ManifestHelper.GetManifestHash(ManifestHelper.NiceJson(manifest), requiresGPGSignature: true);
+        }
+
+        var signature = GpgTestData.SignDetached(keyPair, Encoding.UTF8.GetBytes(manifestHash));
+        using var response = await scenario.Client.PostAsync(
+            $"/api/v1/plugins/{scenario.PluginSlug}/versions/{scenario.Version}/release",
+            JsonBody(new ReleaseVersionRequest { Signature = Convert.ToBase64String(signature) }));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        await using var observer = await tester.GetService<DBConnectionFactory>().Open();
+        var release = await observer.QuerySingleAsync<(bool PreRelease, string? SignerFingerprint)>(
+            "SELECT pre_release, signatureproof->>'fingerprint' FROM versions WHERE plugin_slug = @pluginSlug AND ver = @version",
+            new { pluginSlug = scenario.PluginSlug, version = PluginVersion.Parse(scenario.Version).VersionParts });
+        Assert.False(release.PreRelease);
+        Assert.Equal(Convert.ToHexString(keyPair.PublicKey.GetFingerprint()), release.SignerFingerprint);
+    }
+
+    [Fact]
     public async Task ReleaseRejectsMissingAndInvalidSignatures()
     {
         await using var tester = Create();
@@ -124,11 +169,25 @@ public class VersionLifecycleApiTests(ITestOutputHelper logs) : UnitTestBase(log
         Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidBase64Response.StatusCode);
         var invalidErrors = await ReadErrorsAsync(invalidBase64Response);
         Assert.Contains(invalidErrors, error => error.Path == nameof(ReleaseVersionRequest.Signature) && error.Message.Contains("base64", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ReleaseRejectsOversizedSignatureBeforeVersionLookup()
+    {
+        await using var tester = Create();
+        tester.ReuseDatabase = false;
+        await tester.Start();
+
+        var scenario = await CreatePublishedPluginScenarioAsync(tester);
+        var releaseUrl = $"/api/v1/plugins/{scenario.PluginSlug}/versions/2.0.0.0/release";
+
+        using var missingVersionResponse = await scenario.Client.PostAsync(
+            releaseUrl, JsonBody(new ReleaseVersionRequest { Signature = "AA==" }));
+        Assert.Equal(HttpStatusCode.NotFound, missingVersionResponse.StatusCode);
 
         var oversizedSignature = Convert.ToBase64String(new byte[GPGKeyService.MaxDetachedSignatureBytes + 1]);
-        var oversizedResponse = await scenario.Client.PostAsync(
-            $"/api/v1/plugins/{scenario.PluginSlug}/versions/{scenario.Version}/release",
-            JsonBody(new ReleaseVersionRequest { Signature = oversizedSignature }));
+        using var oversizedResponse = await scenario.Client.PostAsync(
+            releaseUrl, JsonBody(new ReleaseVersionRequest { Signature = oversizedSignature }));
         Assert.Equal(HttpStatusCode.UnprocessableEntity, oversizedResponse.StatusCode);
         var oversizedErrors = await ReadErrorsAsync(oversizedResponse);
         Assert.Contains(oversizedErrors, error => error.Path == nameof(ReleaseVersionRequest.Signature) &&
@@ -164,12 +223,13 @@ public class VersionLifecycleApiTests(ITestOutputHelper logs) : UnitTestBase(log
             await conn.QuerySingleAsync<int[]>("SELECT ver FROM versions WHERE plugin_slug=@pluginSlug", new { pluginSlug }));
 
         var client = tester.CreateHttpClient().SetBasicAuth(email, password);
-        return new TestScenario(pluginSlug, version, fullBuildId, client);
+        return new TestScenario(pluginSlug, version, fullBuildId, client, ownerId);
     }
 
     private sealed record TestScenario(
         string PluginSlug,
         string Version,
         FullBuildId FullBuildId,
-        HttpClient Client);
+        HttpClient Client,
+        string OwnerId);
 }

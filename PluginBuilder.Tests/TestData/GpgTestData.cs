@@ -1,4 +1,10 @@
 using System.Reflection;
+using System.Text;
+using Org.BouncyCastle.Bcpg;
+using Org.BouncyCastle.Bcpg.OpenPgp;
+using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Crypto.Generators;
+using Org.BouncyCastle.Security;
 
 namespace PluginBuilder.Tests.TestData;
 
@@ -26,19 +32,47 @@ public static class GpgTestData
                                           -----END PGP PUBLIC KEY BLOCK-----
                                           """;
 
+    public static (PgpKeyPair KeyPair, string PublicKey) CreateSigningKey()
+    {
+        var keyGenerator = new RsaKeyPairGenerator();
+        keyGenerator.Init(new KeyGenerationParameters(new SecureRandom(), 2048));
+        var keyPair = new PgpKeyPair(PublicKeyAlgorithmTag.RsaGeneral, keyGenerator.GenerateKeyPair(), DateTime.UtcNow);
+
+        const string userId = "Plugin Builder Test <signing@example.invalid>";
+        var subpackets = new PgpSignatureSubpacketGenerator();
+        subpackets.SetKeyFlags(false, PgpKeyFlags.CanSign);
+        var signer = new PgpSignatureGenerator(PublicKeyAlgorithmTag.RsaGeneral, HashAlgorithmTag.Sha256);
+        signer.InitSign(PgpSignature.PositiveCertification, keyPair.PrivateKey);
+        signer.SetHashedSubpackets(subpackets.Generate());
+        var certification = signer.GenerateCertification(userId, keyPair.PublicKey);
+        var publicKey = PgpPublicKey.AddCertification(keyPair.PublicKey, userId, certification);
+
+        return (new PgpKeyPair(publicKey, keyPair.PrivateKey), Encoding.ASCII.GetString(Armor(publicKey.Encode)));
+    }
+
+    public static byte[] SignDetached(PgpKeyPair keyPair, byte[] data, bool armored = false)
+    {
+        var signer = new PgpSignatureGenerator(PublicKeyAlgorithmTag.RsaGeneral, HashAlgorithmTag.Sha256);
+        signer.InitSign(PgpSignature.BinaryDocument, keyPair.PrivateKey);
+        signer.Update(data);
+        var signature = signer.Generate();
+        return armored ? Armor(signature.Encode) : signature.GetEncoded();
+    }
+
+    private static byte[] Armor(Action<Stream> encode)
+    {
+        using var output = new MemoryStream();
+        using (var armored = new ArmoredOutputStream(output))
+            encode(armored);
+        return output.ToArray();
+    }
+
     public static byte[] GetEmbeddedSignatureBytes()
     {
         using var stream = GetEmbeddedSignatureStream();
         using var ms = new MemoryStream();
         stream.CopyTo(ms);
         return ms.ToArray();
-    }
-
-    public static string CopyEmbeddedSignatureToTempFile()
-    {
-        var tmp = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".asc");
-        File.WriteAllBytes(tmp, GetEmbeddedSignatureBytes());
-        return tmp;
     }
 
     private static Stream GetEmbeddedSignatureStream()

@@ -1,7 +1,8 @@
-using System.Text.RegularExpressions;
+using System.Text;
+using Dapper;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Playwright;
 using Microsoft.Playwright.Xunit;
-using PluginBuilder.DataModels;
 using PluginBuilder.Services;
 using PluginBuilder.Tests.TestData;
 using PluginBuilder.Util.Extensions;
@@ -12,7 +13,6 @@ using Xunit.Abstractions;
 namespace PluginBuilder.Tests.PluginTests;
 
 [Collection(nameof(NonParallelizableCollectionDefinition))]
-[Trait("Category", "ExecutorIntegration")]
 public class AccountUITests(ITestOutputHelper output) : PageTest
 {
     private readonly XUnitLogger _log = new("AccountProfileTests", output);
@@ -76,79 +76,75 @@ public class AccountUITests(ITestOutputHelper output) : PageTest
     }
 
     [Fact]
-    public async Task Validate_GPG_Settings_Update_For_Release_Tests()
+    public async Task SignedReleasePersistsVerifiedProof()
     {
-        await using var t = new PlaywrightTester(_log);
-        t.Server.ReuseDatabase = false;
+        await using var t = new PlaywrightTester(_log) { Server = { ReuseDatabase = false } };
         await t.StartAsync();
-        await using var conn = await t.Server.GetService<DBConnectionFactory>().Open();
-        await t.EnableGithubVerificationAsync(conn);
+        var page = t.Page!;
+        var email = $"signed-release-{Guid.NewGuid():N}@test.com";
+        var ownerId = await t.Server.CreateFakeUserAsync(email);
+        await t.LogIn(email);
+        await t.GoToUrl("/account/details");
 
-        await t.GoToUrl("/register");
-        var user = await t.RegisterNewUser();
-        await Expect(t.Page!).ToHaveURLAsync(new Regex(".*/dashboard$", RegexOptions.IgnoreCase));
-        await t.VerifyUserAccounts(user);
+        await page.FillAsync("#Settings_GPGKey_PublicKey", "This is not a GPG key at all!");
+        await page.ClickAsync("#Save");
+        await Expect(page.Locator(".alert-warning")).ToContainTextAsync("GPG Key is not valid");
 
-        await t.Page!.ClickAsync("#Nav-Account");
-        await t.Page!.ClickAsync("#Nav-ManageAccount");
-        await Expect(t.Page!).ToHaveURLAsync(new Regex(".*/account/details$", RegexOptions.IgnoreCase));
-        await t.Page!.FillAsync("#Settings_GPGKey_PublicKey", "This is not a GPG key at all!");
-        await t.Page!.ClickAsync("#Save");
-        await Expect(t.Page!.Locator(".alert-warning")).ToContainTextAsync("GPG Key is not valid");
-
-        await t.Page!.FillAsync("#Settings_GPGKey_PublicKey", GpgTestData.SamplePublicKey);
-        await t.Page!.ClickAsync("#Save");
-        await t.AssertNoError();
+        var (keyPair, publicKey) = GpgTestData.CreateSigningKey();
+        await page.FillAsync("#Settings_GPGKey_PublicKey", publicKey);
+        await page.ClickAsync("#Save");
+        await Expect(page.Locator(".alert-success")).ToContainTextAsync("Account details updated successfully");
 
         var pluginSlug = "cb-a-" + PlaywrightTester.GetRandomUInt256()[..8];
-        await t.GoToUrl("/plugins/create");
-        await t.Page.FillAsync("#PluginSlug", pluginSlug);
-        await t.Page!.FillAsync("#PluginTitle", pluginSlug);
-        await t.Page!.FillAsync("#Description", "Test");
-        await t.Page.ClickAsync("#Create");
-        await t.AssertNoError();
+        var build = await t.Server.CreatePublishedPluginAsync(ownerId, pluginSlug);
+        var buildPath = $"/plugins/{pluginSlug}/builds/{build.BuildId}";
+        await t.GoToUrl(buildPath);
+        await Expect(page.Locator("button:text-is('Sign and Release')")).Not.ToBeVisibleAsync();
+        await Expect(page.Locator("button:text-is('Release')")).ToBeVisibleAsync();
 
-        await t.GoToUrl($"/plugins/{pluginSlug}");
-        await t.Page.ClickAsync("#CreateNewBuild");
-        await t.Page.FillAsync("#GitRepository", ServerTester.RepoUrl);
-        await t.Page.FillAsync("#GitRef", ServerTester.GitRef);
-        await t.Page.FillAsync("#PluginDirectory", ServerTester.PluginDir);
-        await t.Page.FillAsync("#BuildConfig", ServerTester.BuildCfg);
-        await t.Page.ClickAsync("#Create");
-        await Expect(t.Page).ToHaveURLAsync(new Regex($@"/plugins/{Regex.Escape(pluginSlug)}/builds/\d+$", RegexOptions.IgnoreCase));
-        var m = Regex.Match(t.Page.Url, @"/builds/(\d+)$");
-        Assert.True(m.Success, "Could not parse build url");
-        var buildIdA = int.Parse(m.Groups[1].Value);
-        var terminal = await t.Server.WaitForBuildToFinishAsync(new FullBuildId(pluginSlug, buildIdA));
-        Assert.Equal(BuildStates.Uploaded, terminal);
-        await Task.Delay(2_000);
-        await t.Page.ReloadAsync();
-        await Expect(t.Page!.Locator("button:text-is('Sign and Release')")).Not.ToBeVisibleAsync();
-        await Expect(t.Page!.Locator("button:text-is('Release')")).ToBeVisibleAsync();
-
-        await t.Page!.ClickAsync("#StoreNav-Settings");
-        var check = t.Page!.Locator("#RequireGPGSignatureForRelease");
+        await page.ClickAsync("#StoreNav-Settings");
+        var check = page.Locator("#RequireGPGSignatureForRelease");
         await Expect(check).Not.ToBeCheckedAsync();
         await check.CheckAsync();
-        await t.Page!.FillAsync("#GitRepository", ServerTester.RepoUrl);
-        await t.Page!.ClickAsync("button:has-text('Update')");
-        await t.AssertNoError();
+        await page.FillAsync("#Description", "Test plugin");
+        await page.FillAsync("#GitRepository", ServerTester.RepoUrl);
+        await page.ClickAsync("button:has-text('Update')");
+        await Expect(page.Locator(".alert-success")).ToContainTextAsync("Settings updated successfully");
         await Expect(check).ToBeCheckedAsync();
 
-        await t.Page!.ClickAsync("#Nav-Versions a >> nth=0");
-        await Expect(t.Page!.Locator("button:text-is('Release')")).Not.ToBeVisibleAsync();
-        await t.Page.ClickAsync("button:text-is('Sign and Release')");
+        await t.GoToUrl(buildPath);
+        await Expect(page.Locator("button:text-is('Release')")).Not.ToBeVisibleAsync();
+        var signAndRelease = page.Locator("button:text-is('Sign and Release')");
+        var signatureFile = page.Locator("input[name='signatureFile']");
+        var verifyAndRelease = page.Locator("button:text-is('Verify & Release')");
 
-        var invalidSigPath = Path.Combine(Path.GetTempPath(), $"invalid-{Guid.NewGuid():N}.asc");
-        await File.WriteAllTextAsync(invalidSigPath, "-----BEGIN PGP SIGNATURE-----\nnot a real signature\n-----END PGP SIGNATURE-----\n");
-        await t.Page.SetInputFilesAsync("input[name='signatureFile']", invalidSigPath);
-        await t.Page.ClickAsync("button:text-is('Verify & Release')");
-        await Expect(t.Page.Locator(".alert-danger, .alert-warning, .validation-summary-errors")).ToBeVisibleAsync();
+        await signAndRelease.ClickAsync();
+        await signatureFile.SetInputFilesAsync(new FilePayload
+        {
+            Name = "invalid.asc",
+            MimeType = "application/pgp-signature",
+            Buffer = "-----BEGIN PGP SIGNATURE-----\nnot a real signature\n-----END PGP SIGNATURE-----\n"u8.ToArray()
+        });
+        await verifyAndRelease.ClickAsync();
+        await Expect(page.Locator(".alert-warning")).ToBeVisibleAsync();
 
-        await t.Page.ClickAsync("button:text-is('Sign and Release')");
-        var signedFile = GpgTestData.CopyEmbeddedSignatureToTempFile();
-        await t.Page.SetInputFilesAsync("input[name='signatureFile']", signedFile);
-        await t.Page.ClickAsync("button:text-is('Verify & Release')");
-        await t.AssertNoError();
+        await signAndRelease.ClickAsync();
+        var manifestHash = await page.Locator("#manifestHash").InputValueAsync();
+        Assert.Matches("^[0-9a-f]{64}$", manifestHash);
+        await signatureFile.SetInputFilesAsync(new FilePayload
+        {
+            Name = "manifest.txt.asc",
+            MimeType = "application/pgp-signature",
+            Buffer = GpgTestData.SignDetached(keyPair, Encoding.UTF8.GetBytes(manifestHash), armored: true)
+        });
+        await verifyAndRelease.ClickAsync();
+        await Expect(page.Locator("button:text-is('Revert release')")).ToBeVisibleAsync();
+
+        await using var observer = await t.Server.GetService<DBConnectionFactory>().Open();
+        var release = await observer.QuerySingleAsync<(bool PreRelease, string? SignerFingerprint)>(
+            "SELECT pre_release, signatureproof->>'fingerprint' FROM versions WHERE plugin_slug = @pluginSlug AND build_id = @buildId",
+            new { pluginSlug, buildId = build.BuildId });
+        Assert.False(release.PreRelease);
+        Assert.Equal(Convert.ToHexString(keyPair.PublicKey.GetFingerprint()), release.SignerFingerprint);
     }
 }
