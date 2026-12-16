@@ -117,6 +117,17 @@ public class GitHostingProviderTests
         Assert.Null(result);
     }
 
+    [Theory]
+    [InlineData("https://github.com/org/repo.git", "https://github.com/org/repo/tree/abc123")]
+    [InlineData("https://gitlab.com/org/sub/repo.git", "https://gitlab.com/org/sub/repo/-/tree/abc123")]
+    public void GetSourceUrl_EscapesEachDirectorySegmentOnce(string repository, string treeUrl)
+    {
+        var provider = CreateFactory().GetProvider(repository)!;
+        var url = provider.GetSourceUrl(repository, "abc123", "Plugins/C#/A B?/%23");
+
+        Assert.Equal($"{treeUrl}/Plugins/C%23/A%20B%3F/%2523", url);
+    }
+
     // ── GitHub GetSourceUrl ───────────────────────────────────────────
 
     [Fact]
@@ -152,15 +163,17 @@ public class GitHostingProviderTests
         Assert.Null(url);
     }
 
-    [Fact]
-    public void GitHub_GetSourceUrl_GitAtUrl()
+    [Theory]
+    [InlineData("Plugins/AOPP", "Plugins/AOPP")]
+    [InlineData("Plugins/C#/Example", "Plugins/C%23/Example")]
+    public void GitHub_GetSourceUrl_GitAtUrl(string directory, string expectedPath)
     {
         var provider = CreateGitHubProvider();
         var url = provider.GetSourceUrl(
             "git@github.com:Kukks/btcpayserver.git",
             "abc123",
-            "Plugins/AOPP");
-        Assert.Equal("https://github.com/Kukks/btcpayserver/tree/abc123/Plugins/AOPP", url);
+            directory);
+        Assert.Equal($"https://github.com/Kukks/btcpayserver/tree/abc123/{expectedPath}", url);
     }
 
     // ── GitLab GetSourceUrl ───────────────────────────────────────────
@@ -374,18 +387,20 @@ public class GitHostingProviderTests
         Assert.Equal("https://gitlab.com/group/repo/-/tree/def456/src/Plugin", url);
     }
 
-    [Fact]
-    public void PluginController_GetUrl_GitAtUrl_WithoutFactory()
+    [Theory]
+    [InlineData("Plugins/AOPP", "Plugins/AOPP")]
+    [InlineData("Plugins/C#/Example", "Plugins/C%23/Example")]
+    public void PluginController_GetUrl_GitAtUrl_WithoutFactory(string directory, string expectedPath)
     {
         // Backward compat: no factory, git@ URL should still work
         var buildInfo = new BuildInfo
         {
             GitRepository = "git@github.com:Kukks/btcpayserver.git",
             GitCommit = "abc123",
-            PluginDir = "Plugins/AOPP"
+            PluginDir = directory
         };
         var url = Controllers.PluginController.GetUrl(buildInfo);
-        Assert.Equal("https://github.com/Kukks/btcpayserver/tree/abc123/Plugins/AOPP", url);
+        Assert.Equal($"https://github.com/Kukks/btcpayserver/tree/abc123/{expectedPath}", url);
     }
 
     [Fact]

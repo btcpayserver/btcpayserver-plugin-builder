@@ -45,12 +45,11 @@ public class PublishedPlugin : PublishedVersion
 
     public string GetSourceUrl(GitHostingProviderFactory providerFactory)
     {
-        if (gitRepository is null)
-            return null;
         var commit = BuildInfo?["gitCommit"]?.ToString();
-        var dir = BuildInfo?["pluginDir"]?.ToString();
+        if (gitRepository is null || string.IsNullOrWhiteSpace(commit))
+            return null;
         var provider = providerFactory?.GetProvider(gitRepository);
-        return provider?.GetSourceUrl(gitRepository, commit, dir);
+        return provider?.GetSourceUrl(gitRepository, commit, pluginDir);
     }
 
     public string GetOwnerName(GitHostingProviderFactory providerFactory)
