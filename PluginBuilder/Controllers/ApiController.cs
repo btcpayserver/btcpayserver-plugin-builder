@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Reflection;
 using Dapper;
 using Microsoft.AspNetCore.Authorization;
@@ -548,15 +549,17 @@ public class ApiController(
         byte[]? signatureBytes = null;
         if (!string.IsNullOrEmpty(request?.Signature))
         {
-            try
-            {
-                signatureBytes = Convert.FromBase64String(request.Signature);
-            }
-            catch (FormatException)
+            if (!Base64.IsValid(request.Signature, out var signatureLength))
             {
                 ModelState.AddModelError(nameof(request.Signature), "Signature must be valid base64");
                 return ValidationErrorResult(ModelState);
             }
+            if (signatureLength > GPGKeyService.MaxDetachedSignatureBytes)
+            {
+                ModelState.AddModelError(nameof(request.Signature), GPGKeyService.DetachedSignatureTooLargeError);
+                return ValidationErrorResult(ModelState);
+            }
+            signatureBytes = Convert.FromBase64String(request.Signature);
         }
 
         var result = await versionLifecycleService.ReleaseAsync(pluginSlug, version, userManager.GetUserId(User)!, signatureBytes);

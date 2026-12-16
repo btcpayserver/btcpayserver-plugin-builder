@@ -124,6 +124,15 @@ public class VersionLifecycleApiTests(ITestOutputHelper logs) : UnitTestBase(log
         Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidBase64Response.StatusCode);
         var invalidErrors = await ReadErrorsAsync(invalidBase64Response);
         Assert.Contains(invalidErrors, error => error.Path == nameof(ReleaseVersionRequest.Signature) && error.Message.Contains("base64", StringComparison.OrdinalIgnoreCase));
+
+        var oversizedSignature = Convert.ToBase64String(new byte[GPGKeyService.MaxDetachedSignatureBytes + 1]);
+        var oversizedResponse = await scenario.Client.PostAsync(
+            $"/api/v1/plugins/{scenario.PluginSlug}/versions/{scenario.Version}/release",
+            JsonBody(new ReleaseVersionRequest { Signature = oversizedSignature }));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, oversizedResponse.StatusCode);
+        var oversizedErrors = await ReadErrorsAsync(oversizedResponse);
+        Assert.Contains(oversizedErrors, error => error.Path == nameof(ReleaseVersionRequest.Signature) &&
+            error.Message == GPGKeyService.DetachedSignatureTooLargeError);
     }
 
     private static StringContent JsonBody(object body)
