@@ -38,6 +38,12 @@ public class PluginDetailsUITests(ITestOutputHelper output) : PageTest
                 new PluginBuildParameters("https://gitlab.com/group/subgroup/repo.git") { PluginDirectory = "src/Plugin #1?" }));
             await conn.UpdateBuild(gitlabBuild, BuildStates.Uploaded, new JObject { ["gitCommit"] = gitlabCommit }, manifest);
             Assert.True(await conn.SetVersionBuild(gitlabBuild, manifest.Version, manifest.BTCPayMinVersion, manifest.BTCPayMaxVersion, false));
+
+            Assert.True(await conn.SetPluginSettings(slug, new PluginSettings
+            {
+                PluginTitle = slug,
+                GitRepository = "https://github.com/current-owner/current-repo"
+            }));
         }
 
         var page = tester.Page!;
@@ -76,7 +82,7 @@ public class PluginDetailsUITests(ITestOutputHelper output) : PageTest
         await Expect(byline).ToBeVisibleAsync();
         await Expect(byline).ToContainTextAsync("NicolasDorier", new() { UseInnerText = true });
         await Expect(byline.Locator("a").Filter(new() { HasText = "NicolasDorier" })).ToHaveCountAsync(0);
-        await Expect(page.Locator("#plugin-source-url")).ToHaveCountAsync(0);
+        await Expect(page.Locator("#plugin-repository-row")).ToBeHiddenAsync();
         await Expect(page.Locator("#github-verified-icon")).ToHaveAttributeAsync("href", "https://github.com/dummy");
     }
 
