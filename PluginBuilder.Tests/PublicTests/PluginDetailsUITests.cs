@@ -1,7 +1,9 @@
 using System.Text.RegularExpressions;
 using Dapper;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
 using Microsoft.Playwright.Xunit;
+using Newtonsoft.Json.Linq;
 using PluginBuilder.DataModels;
 using PluginBuilder.Services;
 using PluginBuilder.Util.Extensions;
@@ -14,6 +16,75 @@ namespace PluginBuilder.Tests.PublicTests;
 public class PluginDetailsUITests(ITestOutputHelper output) : PageTest
 {
     private readonly XUnitLogger _log = new("PluginDetailsUITests", output);
+
+    [Fact]
+    public async Task PluginDetails_BylineAndSourceFollowSelectedVersion()
+    {
+        await using var tester = CreateSourceLinkTester();
+        await tester.StartAsync();
+        var ownerId = await tester.Server.CreateFakeUserAsync();
+        var slug = ServerTester.CreatePluginSlug();
+        var githubBuild = await tester.Server.CreatePublishedPluginAsync(ownerId, slug);
+        var gitlabCommit = new string('c', 40);
+
+        await using (var conn = await tester.Server.GetService<DBConnectionFactory>().Open())
+        {
+            await conn.UpdateBuild(githubBuild, BuildStates.Uploaded, new JObject { ["pluginDir"] = "Plugins/C#/Example" });
+            var manifest = PluginManifest.Parse(await conn.QuerySingleAsync<string>(
+                "SELECT manifest_info FROM builds WHERE plugin_slug = @slug AND id = @BuildId",
+                new { slug, githubBuild.BuildId }));
+            manifest.Version = PluginVersion.Parse("1.0.3.0");
+            var gitlabBuild = new FullBuildId(slug, await conn.NewBuild(slug,
+                new PluginBuildParameters("https://gitlab.com/group/subgroup/repo.git") { PluginDirectory = "src/Plugin #1?" }));
+            await conn.UpdateBuild(gitlabBuild, BuildStates.Uploaded, new JObject { ["gitCommit"] = gitlabCommit }, manifest);
+            Assert.True(await conn.SetVersionBuild(gitlabBuild, manifest.Version, manifest.BTCPayMinVersion, manifest.BTCPayMaxVersion, false));
+
+            Assert.True(await conn.SetPluginSettings(slug, new PluginSettings
+            {
+                PluginTitle = slug,
+                GitRepository = "https://github.com/current-owner/current-repo"
+            }));
+        }
+
+        var page = tester.Page!;
+        await tester.GoToUrl($"/public/plugins/{slug}");
+        await AssertSource("group/subgroup", $"https://gitlab.com/group/subgroup/repo/-/tree/{gitlabCommit}/src/Plugin%20%231%3F");
+
+        await page.Locator("#version-dropdown-btn").ClickAsync();
+        await page.Locator("a[data-version='1.0.2.0']").ClickAsync();
+        await AssertSource("NicolasDorier", $"{ServerTester.RepoUrl}/tree/{new string('a', 40)}/Plugins/C%23/Example");
+
+        async Task AssertSource(string owner, string sourceUrl)
+        {
+            var byline = page.Locator("#plugin-byline").GetByRole(AriaRole.Link, new() { Name = owner, Exact = true });
+            await Expect(byline).ToHaveAttributeAsync("href", sourceUrl);
+            var viewSource = page.Locator("#plugin-source-url");
+            await Expect(viewSource).ToBeVisibleAsync();
+            await Expect(viewSource).ToHaveAttributeAsync("href", sourceUrl);
+            await Expect(page.Locator("#github-verified-icon")).ToHaveAttributeAsync("href", "https://github.com/dummy");
+        }
+    }
+
+    [Fact]
+    public async Task PluginDetails_WithoutCommit_ShowsOwnerAsPlainText()
+    {
+        await using var tester = CreateSourceLinkTester();
+        await tester.StartAsync();
+        var ownerId = await tester.Server.CreateFakeUserAsync();
+        var slug = ServerTester.CreatePluginSlug();
+        var build = await tester.Server.CreatePublishedPluginAsync(ownerId, slug);
+        await using (var conn = await tester.Server.GetService<DBConnectionFactory>().Open())
+            await conn.UpdateBuild(build, BuildStates.Uploaded, new JObject { ["gitCommit"] = null });
+
+        await tester.GoToUrl($"/public/plugins/{slug}");
+        var page = tester.Page!;
+        var byline = page.Locator("#plugin-byline");
+        await Expect(byline).ToBeVisibleAsync();
+        await Expect(byline).ToContainTextAsync("NicolasDorier", new() { UseInnerText = true });
+        await Expect(byline.Locator("a").Filter(new() { HasText = "NicolasDorier" })).ToHaveCountAsync(0);
+        await Expect(page.Locator("#plugin-repository-row")).ToBeHiddenAsync();
+        await Expect(page.Locator("#github-verified-icon")).ToHaveAttributeAsync("href", "https://github.com/dummy");
+    }
 
     [Fact]
     public async Task PluginDetails_NonEmbed_KeepsReviewsStackedUnderDescription()
@@ -437,6 +508,24 @@ public class PluginDetailsUITests(ITestOutputHelper output) : PageTest
         // Test 6: Ensure trailing period is NOT part of the link
         Assert.DoesNotContain("r0ckstardev.</a>", innerHTML);
         Assert.Contains("r0ckstardev</a>.", innerHTML);
+    }
+
+    private PlaywrightTester CreateSourceLinkTester()
+    {
+        var tester = new PlaywrightTester(_log);
+        tester.Server.ReuseDatabase = false;
+        tester.Server.ConfigureServices = services =>
+        {
+            foreach (var client in new[] { HttpClientNames.GitHub, HttpClientNames.GitLab })
+                services.AddHttpClient(client).ConfigurePrimaryHttpMessageHandler(() => new NoContributorsHandler());
+        };
+        return tester;
+    }
+
+    private sealed class NoContributorsHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage { Content = new StringContent("[]") });
     }
 
     private static async Task LoadEmbedHostAsync(IPage page, Uri detailsUrl, string embedOrigin)

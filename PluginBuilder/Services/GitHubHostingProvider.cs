@@ -50,10 +50,7 @@ public class GitHubHostingProvider : IGitHostingProvider
             return GetSourceUrlFromRawUrl(repoUrl, commit, pluginDir);
         }
 
-        var link = $"https://github.com/{repo.Value.Owner}/{repo.Value.RepoName}/tree/{commit}";
-        if (!string.IsNullOrEmpty(pluginDir))
-            link += $"/{pluginDir}";
-        return link;
+        return GitSourceUrl.AppendDirectory($"https://github.com/{repo.Value.Owner}/{repo.Value.RepoName}/tree/{commit}", pluginDir);
     }
 
     public async Task<string> FetchIdentifierFromCsprojAsync(string repoUrl, string gitRef, string? pluginDir = null)
@@ -193,7 +190,7 @@ public class GitHubHostingProvider : IGitHostingProvider
         return (parts[0], parts[1]);
     }
 
-    private static string? GetSourceUrlFromRawUrl(string repo, string commit, string? pluginDir)
+    internal static string? GetSourceUrlFromRawUrl(string repo, string commit, string? pluginDir)
     {
         string? repoName = null;
         // git@github.com:Kukks/btcpayserver.git
@@ -210,10 +207,7 @@ public class GitHubHostingProvider : IGitHostingProvider
         if (repoName.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
             repoName = repoName.Substring(0, repoName.Length - 4);
 
-        var link = $"https://github.com/{repoName}/tree/{commit}";
-        if (!string.IsNullOrEmpty(pluginDir))
-            link += $"/{pluginDir}";
-        return link;
+        return GitSourceUrl.AppendDirectory($"https://github.com/{repoName}/tree/{commit}", pluginDir);
     }
 
     private record GithubContentItem(string name, string type, string? download_url);

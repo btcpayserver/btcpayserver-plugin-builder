@@ -80,14 +80,13 @@
             </div>
             @if (Model.ReviewTarget is { } target)
             {
-                var directory = target.PluginDirectory is null ? null : string.Join("/", target.PluginDirectory.Split('/').Select(Uri.EscapeDataString));
                 var provider = GitHostingProviderFactory.GetProvider(target.Repository);
                 var repositoryName = provider?.ParseRepository(target.Repository) is { } repository ? $"{repository.Owner}/{repository.RepoName}" : target.Repository;
-                var sourceUrl = provider?.GetSourceUrl(target.Repository, target.GitCommit, directory);
+                var sourceUrl = provider?.GetSourceUrl(target.Repository, target.GitCommit, target.PluginDirectory);
                 var currentRepositoryUrl = Uri.TryCreate(Model.GitRepository, UriKind.Absolute, out var currentRepositoryUri) ? currentRepositoryUri.AbsoluteUri : Model.GitRepository;
                 var currentProvider = GitHostingProviderFactory.GetProvider(currentRepositoryUrl);
                 var currentRepositoryName = currentProvider?.ParseRepository(currentRepositoryUrl!) is { } currentRepository ? $"{currentRepository.Owner}/{currentRepository.RepoName}" : Model.GitRepository;
-                var currentSourceUrl = currentProvider?.GetSourceUrl(currentRepositoryUrl!, target.GitCommit, directory);
+                var currentSourceUrl = currentProvider?.GetSourceUrl(currentRepositoryUrl!, target.GitCommit, target.PluginDirectory);
                 var comparison = provider is GitHubHostingProvider && currentProvider is GitHubHostingProvider
                     ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
                 var repositoryChanged = !string.Equals(sourceUrl ?? target.Repository, currentSourceUrl ?? currentRepositoryUrl, comparison);

@@ -2,6 +2,8 @@
 @using PluginBuilder.APIModels
 @using PluginBuilder.Controllers
 @using PluginBuilder.DataModels
+@using PluginBuilder.Services
+@inject GitHostingProviderFactory GitHostingProviderFactory
 @model PluginDetailsViewModel
 @{
     Layout = "_LayoutPublicModal";
@@ -9,9 +11,9 @@
     ViewData["Title"] = Model.Plugin.PluginTitle + " - " + desc;
     var embedRoute = Model.EmbedMode ? "1" : null;
     var pluginIdentifier = Model.Plugin.ManifestInfo?["Identifier"]?.ToString();
-    var owner = Model.Plugin.GetGithubRepository()?.Owner;
+    var owner = Model.Plugin.GetOwnerName(GitHostingProviderFactory);
+    var sourceUrl = Model.Plugin.GetSourceUrl(GitHostingProviderFactory);
     var dependencies = Model.Plugin.ManifestInfo?["Dependencies"] as JArray;
-    var sourceUrl = Model.Plugin.GetGithubRepository()?.GetSourceUrl(Model.Plugin.BuildInfo?["gitCommit"]?.ToString(), Model.Plugin.BuildInfo?["pluginDir"]?.ToString());
     var pluginUrl = Url.Action(nameof(HomeController.GetPluginDetails), "Home", new { pluginSlug = Model.Plugin.ProjectSlug }, Context.Request.Scheme, Context.Request.Host.ToString());
     var writeReviewUrl = Model.EmbedMode ? $"{pluginUrl}#write-review" : "#write-review";
     var writeReviewTarget = Model.EmbedMode ? "_blank" : null;
@@ -92,8 +94,16 @@
                         <h1 class="display-6 mb-1">@Model.Plugin.PluginTitle</h1>
                         @if (!string.IsNullOrWhiteSpace(owner))
                         {
-                            <span class="d-inline-flex align-items-center flex-wrap">
-                                by<a href="@Model.OwnerGithubUrl" rel="noreferrer noopener" target="_blank" class="ms-1">@owner</a>
+                            <span id="plugin-byline" class="d-inline-flex align-items-center flex-wrap">
+                                by
+                                @if (sourceUrl is not null)
+                                {
+                                    <a href="@sourceUrl" rel="noreferrer noopener" target="_blank" class="ms-1">@owner</a>
+                                }
+                                else
+                                {
+                                    <span class="ms-1">@owner</span>
+                                }
 
                                 <span class="d-inline-flex align-items-center gap-2 ms-2 mb-1">
                                     @if (!string.IsNullOrWhiteSpace(Model.OwnerGithubUrl))
@@ -442,12 +452,15 @@
                             <span id="plugin-published-date">@(buildDate != default ? buildDate.ToString("MMM dd, yyyy") : "")</span>
                         </div>
                     </div>
-                    <div id="plugin-repository-row" class="row mb-3 @(string.IsNullOrEmpty(sourceUrl) ? "d-none" : "")">
-                        <div class="col-6"><strong>Repository</strong></div>
-                        <div class="col-6 text-end">
-                            <a id="plugin-source-url" href="@sourceUrl" target="_blank" rel="noopener noreferrer">View Source</a>
+                    @if (sourceUrl is not null)
+                    {
+                        <div id="plugin-repository-row" class="row mb-3">
+                            <div class="col-6"><strong>Repository</strong></div>
+                            <div class="col-6 text-end">
+                                <a id="plugin-source-url" href="@sourceUrl" target="_blank" rel="noopener noreferrer">View Source</a>
+                            </div>
                         </div>
-                    </div>
+                    }
                     @if (!string.IsNullOrEmpty(Model.Plugin.Documentation))
                     {
                         <div class="row mb-3">
