@@ -882,22 +882,7 @@ public class PluginController(
         }
 
         // Fallback for backward compatibility (git@ URLs, etc.)
-        string? repoName = null;
-        if (repo.StartsWith("git@github.com:", StringComparison.OrdinalIgnoreCase))
-            repoName = repo.Substring("git@github.com:".Length);
-        else if (repo.StartsWith("https://github.com/"))
-            repoName = repo.Substring("https://github.com/".Length);
-
-        if (repoName is null)
-            return null;
-
-        if (repoName.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
-            repoName = repoName.Substring(0, repoName.Length - 4);
-
-        var link = $"https://github.com/{repoName}/tree/{commit}";
-        if (buildInfo?.PluginDir is string pluginDir)
-            link += $"/{pluginDir}";
-        return link;
+        return GitHubHostingProvider.GetSourceUrlFromRawUrl(repo, commit, buildInfo.PluginDir);
     }
 
     private static bool VersionEquals(PluginVersion? left, PluginVersion? right)

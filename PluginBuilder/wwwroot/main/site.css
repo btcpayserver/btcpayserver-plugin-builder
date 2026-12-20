@@ -356,6 +356,56 @@ svg.icon-note {
     color: var(--btcpay-neutral-500);
 }
 
+/* Plugin details */
+.plugin-details-header {
+    background: linear-gradient(135deg, var(--btcpay-body-bg), var(--btcpay-body-bg-medium));
+}
+
+.plugin-details-reviews-card .pagination {
+    flex-wrap: wrap;
+}
+
+.plugin-owner-links a {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    color: var(--btcpay-plugin-owner-icon, var(--btcpay-body-text));
+}
+
+.plugin-owner-links svg.icon {
+    width: 20px;
+    height: 20px;
+}
+
+.plugin-owner-links a:hover,
+.plugin-owner-links a:focus-visible {
+    color: var(--btcpay-body-link);
+}
+
+.plugin-owner-links a:focus-visible {
+    outline: 2px solid currentColor;
+}
+
+@media (pointer: coarse) {
+    .plugin-owner-links a {
+        width: 42px;
+        height: 44px;
+    }
+}
+
+#plugin-byline .plugin-owner-links a {
+    width: 30px;
+    height: 28px;
+    margin-block: -3px;
+}
+
+#plugin-byline .plugin-owner-links svg.icon {
+    width: 16px;
+    height: 16px;
+}
+
 /* Services */
 .services-list {
     display: flex;

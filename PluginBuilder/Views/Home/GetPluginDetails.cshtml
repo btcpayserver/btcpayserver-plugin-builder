@@ -2,6 +2,8 @@
 @using PluginBuilder.APIModels
 @using PluginBuilder.Controllers
 @using PluginBuilder.DataModels
+@using PluginBuilder.Services
+@inject GitHostingProviderFactory GitHostingProviderFactory
 @model PluginDetailsViewModel
 @{
     Layout = "_LayoutPublicModal";
@@ -9,9 +11,13 @@
     ViewData["Title"] = Model.Plugin.PluginTitle + " - " + desc;
     var embedRoute = Model.EmbedMode ? "1" : null;
     var pluginIdentifier = Model.Plugin.ManifestInfo?["Identifier"]?.ToString();
-    var owner = Model.Plugin.GetGithubRepository()?.Owner;
+    var repositoryOwner = Model.Plugin.GetOwnerName(GitHostingProviderFactory);
+    var ownerProfileUrl = Model.Plugin.GetOwnerProfileUrl(GitHostingProviderFactory);
+    var repositoryGithub = ExternalAccountVerificationService.GetGithubHandle(ownerProfileUrl);
+    var sameGithubProfile = repositoryGithub is not null &&
+        repositoryGithub.Equals(ExternalAccountVerificationService.GetGithubHandle(Model.OwnerGithubUrl), StringComparison.OrdinalIgnoreCase);
+    var sourceUrl = Model.Plugin.GetSourceUrl(GitHostingProviderFactory);
     var dependencies = Model.Plugin.ManifestInfo?["Dependencies"] as JArray;
-    var sourceUrl = Model.Plugin.GetGithubRepository()?.GetSourceUrl(Model.Plugin.BuildInfo?["gitCommit"]?.ToString(), Model.Plugin.BuildInfo?["pluginDir"]?.ToString());
     var pluginUrl = Url.Action(nameof(HomeController.GetPluginDetails), "Home", new { pluginSlug = Model.Plugin.ProjectSlug }, Context.Request.Scheme, Context.Request.Host.ToString());
     var writeReviewUrl = Model.EmbedMode ? $"{pluginUrl}#write-review" : "#write-review";
     var writeReviewTarget = Model.EmbedMode ? "_blank" : null;
@@ -55,6 +61,32 @@
     <link rel="canonical" href="@pluginUrl" />
 }
 
+@{
+    async Task RenderOwnerLinks()
+    {
+        var showGithub = !sameGithubProfile && Model.OwnerGithubUrl is not null;
+        if (!showGithub && Model.OwnerNostrUrl is null)
+            return;
+
+        <div class="plugin-owner-links d-flex flex-shrink-0 align-items-center">
+            @if (showGithub)
+            {
+                <a id="github-verified-icon" href="@Model.OwnerGithubUrl" target="_blank" rel="noreferrer noopener"
+                   title="Owner’s GitHub" aria-label="GitHub profile of plugin owner">
+                    <vc:icon symbol="github" />
+                </a>
+            }
+            @if (Model.OwnerNostrUrl is not null)
+            {
+                <a id="nostr-verified-icon" href="@Model.OwnerNostrUrl" target="_blank" rel="noreferrer noopener"
+                   title="Owner’s Nostr" aria-label="Nostr profile of plugin owner">
+                    <vc:icon symbol="nostr" />
+                </a>
+            }
+        </div>
+    }
+}
+
 <partial name="_PublicHeader" />
 
 @if (Model.ShowHiddenNotice)
@@ -81,38 +113,41 @@
      data-plugin-slug="@Model.Plugin.ProjectSlug"
      data-plugin-identifier="@pluginIdentifier"
      data-plugin-pre-release="@((currentVersion?.PreRelease == true).ToString().ToLowerInvariant())">
-    <div class="row mb-4">
+    <div class="row mb-4 @(Model.EmbedMode ? "gx-0" : null)">
         <div class="col-12">
-            <div class="rounded p-4" style="background: linear-gradient(135deg, var(--btcpay-body-bg) 0%, var(--btcpay-body-bg-medium) 100%);">
-                <div class="d-flex align-items-center">
-                    <div class="me-2">
+            <div class="plugin-details-header rounded p-3 p-sm-4 d-flex align-items-center justify-content-between gap-3">
+                <div class="d-flex align-items-center text-break">
+                    <div class="me-2 flex-shrink-0">
                         <partial name="_PluginLogo" model="Model.Plugin" />
                     </div>
                     <div>
                         <h1 class="display-6 mb-1">@Model.Plugin.PluginTitle</h1>
-                        @if (!string.IsNullOrWhiteSpace(owner))
+                        @if (!string.IsNullOrWhiteSpace(repositoryOwner))
                         {
-                            <span class="d-inline-flex align-items-center flex-wrap">
-                                by<a href="@Model.OwnerGithubUrl" rel="noreferrer noopener" target="_blank" class="ms-1">@owner</a>
-
-                                <span class="d-inline-flex align-items-center gap-2 ms-2 mb-1">
-                                    @if (!string.IsNullOrWhiteSpace(Model.OwnerGithubUrl))
+                            <div id="plugin-byline" class="d-flex align-items-center">
+                                <span>
+                                    by
+                                    @if (ownerProfileUrl is not null)
                                     {
-                                        <a id="github-verified-icon" href="@Model.OwnerGithubUrl" rel="noreferrer noopener" target="_blank" class="d-inline-flex align-items-center text-reset" aria-label="Github profile">
-                                            <span class="icon"><vc:icon symbol="github" /></span>
-                                        </a>
+                                        <a href="@ownerProfileUrl" rel="noreferrer noopener" target="_blank">@repositoryOwner</a>
                                     }
-                                    @if (!string.IsNullOrWhiteSpace(Model.OwnerNostrUrl))
+                                    else
                                     {
-                                        <a id="nostr-verified-icon" href="@Model.OwnerNostrUrl" rel="noreferrer noopener" target="_blank" class="d-inline-flex align-items-center text-reset" aria-label="Nostr profile">
-                                            <span class="icon"><vc:icon symbol="nostr" /></span>
-                                        </a>
+                                        @repositoryOwner
                                     }
                                 </span>
-                            </span>
+                                @if (sameGithubProfile)
+                                {
+                                    await RenderOwnerLinks();
+                                }
+                            </div>
                         }
                     </div>
                 </div>
+                @if (!sameGithubProfile)
+                {
+                    await RenderOwnerLinks();
+                }
             </div>
         </div>
     </div>
@@ -442,12 +477,15 @@
                             <span id="plugin-published-date">@(buildDate != default ? buildDate.ToString("MMM dd, yyyy") : "")</span>
                         </div>
                     </div>
-                    <div id="plugin-repository-row" class="row mb-3 @(string.IsNullOrEmpty(sourceUrl) ? "d-none" : "")">
-                        <div class="col-6"><strong>Repository</strong></div>
-                        <div class="col-6 text-end">
-                            <a id="plugin-source-url" href="@sourceUrl" target="_blank" rel="noopener noreferrer">View Source</a>
+                    @if (sourceUrl is not null)
+                    {
+                        <div id="plugin-repository-row" class="row mb-3">
+                            <div class="col-6"><strong>Repository</strong></div>
+                            <div class="col-6 text-end">
+                                <a id="plugin-source-url" href="@sourceUrl" target="_blank" rel="noopener noreferrer">View Source</a>
+                            </div>
                         </div>
-                    </div>
+                    }
                     @if (!string.IsNullOrEmpty(Model.Plugin.Documentation))
                     {
                         <div class="row mb-3">
@@ -576,6 +614,15 @@
 }
 
 <script>
+    document.addEventListener('DOMContentLoaded', () => {
+        document.querySelectorAll('.plugin-owner-links a').forEach(link => {
+            const tooltip = new bootstrap.Tooltip(link, { animation: false });
+            link.addEventListener('keydown', event => {
+                if (event.key === 'Escape') tooltip.hide();
+            });
+        });
+    });
+
     (() => {
         const carousel = document.getElementById('plugin-media-carousel');
         if (!carousel) return;

@@ -1,7 +1,9 @@
 using System.Text.RegularExpressions;
 using Dapper;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
 using Microsoft.Playwright.Xunit;
+using Newtonsoft.Json.Linq;
 using PluginBuilder.DataModels;
 using PluginBuilder.Services;
 using PluginBuilder.Util.Extensions;
@@ -14,6 +16,169 @@ namespace PluginBuilder.Tests.PublicTests;
 public class PluginDetailsUITests(ITestOutputHelper output) : PageTest
 {
     private readonly XUnitLogger _log = new("PluginDetailsUITests", output);
+
+    [Theory]
+    [InlineData(false, "group/subgroup")]
+    [InlineData(true, "group/subgroup")]
+    [InlineData(false, "nicolasdorier")]
+    [InlineData(true, "nicolasdorier")]
+    public async Task PluginDetails_BylineAndSourceFollowSelectedVersion(bool embed, string gitlabOwner)
+    {
+        await using var tester = CreateSourceLinkTester();
+        await tester.StartAsync();
+        const string email = "owner@x.com";
+        var ownerId = await tester.Server.CreateFakeUserAsync(email, githubVerified: false);
+        await tester.VerifyUserAccounts(email, "npub1owner", "nicolasdorier");
+        var slug = ServerTester.CreatePluginSlug();
+        var githubBuild = await tester.Server.CreatePublishedPluginAsync(ownerId, slug);
+        var gitlabCommit = new string('c', 40);
+
+        await using (var conn = await tester.Server.GetService<DBConnectionFactory>().Open())
+        {
+            await conn.UpdateBuild(githubBuild, BuildStates.Uploaded, new JObject { ["pluginDir"] = "Plugins/C#/Example" });
+            var manifest = PluginManifest.Parse(await conn.QuerySingleAsync<string>(
+                "SELECT manifest_info FROM builds WHERE plugin_slug = @slug AND id = @BuildId",
+                new { slug, githubBuild.BuildId }));
+            manifest.Version = PluginVersion.Parse("1.0.3.0");
+            var gitlabBuild = new FullBuildId(slug, await conn.NewBuild(slug,
+                new PluginBuildParameters($"https://gitlab.com/{gitlabOwner}/repo.git") { PluginDirectory = "src/Plugin #1?" }));
+            await conn.UpdateBuild(gitlabBuild, BuildStates.Uploaded, new JObject { ["gitCommit"] = gitlabCommit }, manifest);
+            Assert.True(await conn.SetVersionBuild(gitlabBuild, manifest.Version, manifest.BTCPayMinVersion, manifest.BTCPayMaxVersion, false));
+
+            Assert.True(await conn.SetPluginSettings(slug, new PluginSettings
+            {
+                PluginTitle = "Bark",
+                GitRepository = "https://github.com/current-owner/current-repo"
+            }));
+        }
+
+        var page = tester.Page!;
+        if (embed)
+            await page.SetViewportSizeAsync(390, 844);
+        var url = $"/public/plugins/{slug}" + (embed ? "?embed=1" : "");
+        await tester.GoToUrl(url);
+        await AssertLinks(gitlabOwner, $"https://gitlab.com/{gitlabOwner}",
+            $"https://gitlab.com/{gitlabOwner}/repo/-/tree/{gitlabCommit}/src/Plugin%20%231%3F");
+
+        var header = page.Locator(".plugin-details-header");
+        var github = header.Locator("#github-verified-icon");
+        var nostr = header.Locator("#nostr-verified-icon");
+        await Expect(github).ToHaveAttributeAsync("href", "https://github.com/nicolasdorier");
+        await Expect(nostr).ToBeVisibleAsync();
+        await AssertOwnerLinksOnRight(header, github, nostr);
+
+        await github.HoverAsync();
+        await Expect(page.GetByRole(AriaRole.Tooltip)).ToHaveTextAsync("Owner’s GitHub");
+
+        await page.Locator("#version-dropdown-btn").ClickAsync();
+        await page.Locator("a[data-version='1.0.2.0']").ClickAsync();
+        var githubByline = await AssertLinks("NicolasDorier", "https://github.com/NicolasDorier",
+            $"{ServerTester.RepoUrl}/tree/{new string('a', 40)}/Plugins/C%23/Example");
+
+        await Expect(page.Locator("#github-verified-icon")).ToHaveCountAsync(0);
+        var bylineBox = await Bounds(githubByline);
+        var nostrBox = await Bounds(nostr);
+        var nostrGap = nostrBox.X - (bylineBox.X + bylineBox.Width);
+        Assert.InRange(nostrGap, 0, 16);
+        Assert.InRange(nostrBox.Y + nostrBox.Height / 2, bylineBox.Y, bylineBox.Y + bylineBox.Height);
+
+        await nostr.FocusAsync();
+        await Expect(page.GetByRole(AriaRole.Tooltip)).ToHaveTextAsync("Owner’s Nostr");
+        await page.Keyboard.PressAsync("Escape");
+        await Expect(page.GetByRole(AriaRole.Tooltip)).ToBeHiddenAsync();
+
+        async Task<ILocator> AssertLinks(string owner, string profileUrl, string sourceUrl)
+        {
+            var byline = page.Locator("#plugin-byline").GetByRole(AriaRole.Link, new() { Name = owner, Exact = true });
+            await Expect(byline).ToHaveAttributeAsync("href", profileUrl);
+            var viewSource = page.Locator("#plugin-source-url");
+            await Expect(viewSource).ToBeVisibleAsync();
+            await Expect(viewSource).ToHaveAttributeAsync("href", sourceUrl);
+            await Expect(page.Locator("#nostr-verified-icon")).ToHaveAttributeAsync("href", "https://primal.net/p/npub1owner");
+            return byline;
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 1280)]
+    [InlineData(false, 320)]
+    // Widths inside the BTCPay details panel on desktop and a 320px screen.
+    [InlineData(true, 351)]
+    [InlineData(true, 271)]
+    public async Task PluginDetails_GitLabWithNostrOnlyOwner_KeepsNostrOnRight(bool embed, int width)
+    {
+        await using var tester = CreateSourceLinkTester();
+        await tester.StartAsync();
+        var ownerId = await tester.Server.CreateFakeUserAsync(githubVerified: false);
+        var slug = ServerTester.CreatePluginSlug();
+        var build = await tester.Server.CreatePublishedPluginAsync(ownerId, slug);
+        await using (var conn = await tester.Server.GetService<DBConnectionFactory>().Open())
+        {
+            await conn.SetAccountDetailSettings(new AccountSettings
+            {
+                Nostr = new NostrSettings { Npub = "npub1owner", Proof = "proof" }
+            }, ownerId);
+            await conn.UpdateBuild(build, BuildStates.Uploaded, new JObject { ["gitRepository"] = "https://gitlab.com/group/repo.git" });
+            Assert.True(await conn.SetPluginSettings(slug, new PluginSettings { PluginTitle = "Bark" }));
+        }
+
+        var page = tester.Page!;
+        await page.SetViewportSizeAsync(width, 844);
+        await tester.GoToUrl($"/public/plugins/{slug}" + (embed ? "?embed=1" : ""));
+
+        var byline = page.Locator("#plugin-byline").GetByRole(AriaRole.Link, new() { Name = "group", Exact = true });
+        await Expect(byline).ToHaveAttributeAsync("href", "https://gitlab.com/group");
+        await Expect(page.Locator("#github-verified-icon")).ToHaveCountAsync(0);
+        var header = page.Locator(".plugin-details-header");
+        var nostr = header.Locator("#nostr-verified-icon");
+        await Expect(nostr).ToHaveAttributeAsync("href", "https://primal.net/p/npub1owner");
+        await Expect(nostr).ToBeVisibleAsync();
+        await AssertOwnerLinksOnRight(header, nostr);
+
+        await byline.FocusAsync();
+        await page.Keyboard.PressAsync("Tab");
+        await Expect(nostr).ToBeFocusedAsync();
+        Assert.Equal(0, await page.EvaluateAsync<int>("window.scrollX"));
+        Assert.Equal(0, await page.EvaluateAsync<int>("document.documentElement.scrollWidth - document.documentElement.clientWidth"));
+
+        var reviews = page.Locator("#reviews");
+        var card = await Bounds(reviews);
+        foreach (var size in new[] { "10", "50", "100", "250", "500" })
+        {
+            var option = await Bounds(reviews.GetByRole(AriaRole.Link, new() { Name = size, Exact = true }));
+            Assert.InRange(option.X, card.X, card.X + card.Width - option.Width);
+        }
+    }
+
+    [Theory]
+    [InlineData("dummy", true)]
+    [InlineData("NicolasDorier", false)]
+    [InlineData(null, false)]
+    public async Task PluginDetails_WithoutCommit_StillLinksRepositoryOwner(string? githubHandle, bool showGithubIcon)
+    {
+        await using var tester = CreateSourceLinkTester();
+        await tester.StartAsync();
+        var ownerId = await tester.Server.CreateFakeUserAsync(githubVerified: false);
+        var slug = ServerTester.CreatePluginSlug();
+        var build = await tester.Server.CreatePublishedPluginAsync(ownerId, slug);
+        await using (var conn = await tester.Server.GetService<DBConnectionFactory>().Open())
+        {
+            if (githubHandle is not null)
+                Assert.Equal(1, await conn.VerifyGithubAccount(ownerId, $"https://gist.github.com/{githubHandle}/123",
+                    new VerifiedGithubIdentity(123, githubHandle)));
+            await conn.UpdateBuild(build, BuildStates.Uploaded, new JObject { ["gitCommit"] = null });
+        }
+
+        await tester.GoToUrl($"/public/plugins/{slug}");
+        var page = tester.Page!;
+        var byline = page.Locator("#plugin-byline").GetByRole(AriaRole.Link, new() { Name = "NicolasDorier", Exact = true });
+        await Expect(byline).ToHaveAttributeAsync("href", "https://github.com/NicolasDorier");
+        await Expect(page.Locator("#plugin-repository-row")).ToBeHiddenAsync();
+        if (showGithubIcon)
+            await Expect(page.Locator("#github-verified-icon")).ToHaveAttributeAsync("href", $"https://github.com/{githubHandle}");
+        else
+            await Expect(page.Locator(".plugin-owner-links")).ToHaveCountAsync(0);
+    }
 
     [Fact]
     public async Task PluginDetails_NonEmbed_KeepsReviewsStackedUnderDescription()
@@ -437,6 +602,40 @@ public class PluginDetailsUITests(ITestOutputHelper output) : PageTest
         // Test 6: Ensure trailing period is NOT part of the link
         Assert.DoesNotContain("r0ckstardev.</a>", innerHTML);
         Assert.Contains("r0ckstardev</a>.", innerHTML);
+    }
+
+    private static async Task<LocatorBoundingBoxResult> Bounds(ILocator locator) =>
+        await locator.BoundingBoxAsync() ?? throw new InvalidOperationException($"{locator} was not visible.");
+
+    private static async Task AssertOwnerLinksOnRight(ILocator header, params ILocator[] links)
+    {
+        var headerBox = await Bounds(header);
+        var boxes = await Task.WhenAll(links.Select(Bounds));
+        var rightEdge = boxes.Max(box => box.X + box.Width);
+        var rightInset = headerBox.X + headerBox.Width - rightEdge;
+        Assert.InRange(rightInset, 0, 32);
+
+        var span = rightEdge - boxes.Min(box => box.X);
+        var linksWidth = boxes.Sum(box => box.Width);
+        Assert.InRange(span, linksWidth - 1, linksWidth + 16);
+    }
+
+    private PlaywrightTester CreateSourceLinkTester()
+    {
+        var tester = new PlaywrightTester(_log);
+        tester.Server.ReuseDatabase = false;
+        tester.Server.ConfigureServices = services =>
+        {
+            foreach (var client in new[] { HttpClientNames.GitHub, HttpClientNames.GitLab })
+                services.AddHttpClient(client).ConfigurePrimaryHttpMessageHandler(() => new NoContributorsHandler());
+        };
+        return tester;
+    }
+
+    private sealed class NoContributorsHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage { Content = new StringContent("[]") });
     }
 
     private static async Task LoadEmbedHostAsync(IPage page, Uri detailsUrl, string embedOrigin)

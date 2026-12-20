@@ -73,10 +73,7 @@ public class GitLabHostingProvider : IGitHostingProvider
         var authority = uri.IsDefaultPort && uri.Host.Equals("www.gitlab.com", StringComparison.OrdinalIgnoreCase)
             ? "gitlab.com" : uri.Authority;
         var baseUrl = $"{uri.Scheme}://{authority}/{path}";
-        var link = $"{baseUrl}/-/tree/{commit}";
-        if (!string.IsNullOrEmpty(pluginDir))
-            link += $"/{pluginDir}";
-        return link;
+        return GitSourceUrl.AppendDirectory($"{baseUrl}/-/tree/{commit}", pluginDir);
     }
 
     public async Task<string> FetchIdentifierFromCsprojAsync(string repoUrl, string gitRef, string? pluginDir = null)

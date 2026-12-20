@@ -1,5 +1,4 @@
 #nullable disable
-using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using PluginBuilder.Services;
@@ -27,7 +26,6 @@ public class PublishedVersion
 
 public class PublishedPlugin : PublishedVersion
 {
-    private static readonly Regex GithubRepositoryRegex = new("^https://(www\\.)?github\\.com/([^/]+)/([^/]+)/?");
     public DateTimeOffset CreatedDate { get; set; }
 
     public string gitRepository
@@ -45,12 +43,11 @@ public class PublishedPlugin : PublishedVersion
 
     public string GetSourceUrl(GitHostingProviderFactory providerFactory)
     {
-        if (gitRepository is null)
-            return null;
         var commit = BuildInfo?["gitCommit"]?.ToString();
-        var dir = BuildInfo?["pluginDir"]?.ToString();
+        if (gitRepository is null || string.IsNullOrWhiteSpace(commit))
+            return null;
         var provider = providerFactory?.GetProvider(gitRepository);
-        return provider?.GetSourceUrl(gitRepository, commit, dir);
+        return provider?.GetSourceUrl(gitRepository, commit, pluginDir);
     }
 
     public string GetOwnerName(GitHostingProviderFactory providerFactory)
@@ -74,27 +71,6 @@ public class PublishedPlugin : PublishedVersion
         if (Uri.TryCreate(gitRepository, UriKind.Absolute, out var uri))
             return $"{uri.Scheme}://{uri.Authority}/{parsed.Value.Owner}";
         return null;
-    }
-
-    // Kept for backward compatibility with existing code that uses this pattern
-    public GithubRepository GetGithubRepository()
-    {
-        if (gitRepository is null)
-            return null;
-        var match = GithubRepositoryRegex.Match(gitRepository);
-        if (!match.Success)
-            return null;
-        return new GithubRepository(match.Groups[2].Value, match.Groups[3].Value);
-    }
-
-    public record GithubRepository(string Owner, string RepositoryName)
-    {
-        public string GetSourceUrl(string commit, string pluginDir)
-        {
-            if (commit is null)
-                return null;
-            return $"https://github.com/{Owner}/{RepositoryName}/tree/{commit}/{pluginDir}";
-        }
     }
 }
 
