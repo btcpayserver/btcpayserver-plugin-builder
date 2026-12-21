@@ -144,7 +144,47 @@ public class BuildUserLimitTests(ITestOutputHelper logs) : UnitTestBase(logs)
     }
 
     [Fact]
-    public async Task Ui_ExplainsTheLimitWithoutCreatingABuild()
+    public async Task Api_RejectsBuildAtLimitWithoutFetchingRepository()
+    {
+        var git = new GatedGitProvider(1);
+        await using var tester = Create("BuildUserLimitApi");
+        tester.ReuseDatabase = false;
+        tester.ConfigureServices = services =>
+        {
+            services.RemoveAll<IGitHostingProvider>();
+            services.AddSingleton<IGitHostingProvider>(git);
+        };
+        await tester.Start();
+        await using var conn = await tester.GetService<DBConnectionFactory>().Open();
+        await EnableBuilds(tester, conn);
+
+        var email = NewEmail();
+        var userId = await tester.CreateFakeUserAsync(email);
+        var slug = NewSlug();
+        var otherSlug = NewSlug();
+        await conn.NewPlugin(slug, userId);
+        await conn.NewPlugin(otherSlug, userId);
+
+        var parameters = new PluginBuildParameters(git.RepositoryUrl);
+        var running = await conn.NewBuild(otherSlug, parameters, triggeredBy: userId);
+        await conn.UpdateBuild(new FullBuildId(otherSlug, running), BuildStates.Running, null);
+        for (var i = 1; i < BuildPolicy.MaxActiveBuildsPerUser; i++)
+            await conn.NewBuild(otherSlug, parameters, triggeredBy: userId);
+
+        using var client = CreateBrowser(tester).SetBasicAuth(email, Password);
+        var response = await PostApiBuild(client, git, slug);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, response.Status);
+        Assert.Equal("too-many-active-builds", JObject.Parse(response.Body).Value<string>("error"));
+        Assert.Equal(BuildPolicy.MaxActiveBuildsPerUser, await BuildCount(conn, otherSlug));
+        Assert.Equal(0, await BuildCount(conn, slug));
+        Assert.Equal(0, git.IdentifierFetchCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Ui_ExplainsTheLimitReachedBeforeOrDuringRepositoryLookup(bool fillLastSlotDuringLookup)
     {
         var git = new GatedGitProvider(1);
         await using var tester = Create("BuildUserLimitUi");
@@ -161,9 +201,17 @@ public class BuildUserLimitTests(ITestOutputHelper logs) : UnitTestBase(logs)
         var email = NewEmail();
         var userId = await tester.CreateFakeUserAsync(email);
         var slug = NewSlug();
+        var otherSlug = NewSlug();
         await conn.NewPlugin(slug, userId);
-        for (var i = 0; i < BuildPolicy.MaxActiveBuildsPerUser; i++)
-            await conn.NewBuild(slug, new PluginBuildParameters(git.RepositoryUrl), triggeredBy: userId);
+        await conn.NewPlugin(otherSlug, userId);
+
+        Task QueueOtherBuild() => conn.NewBuild(otherSlug, new PluginBuildParameters(git.RepositoryUrl), triggeredBy: userId);
+        for (var i = 0; i < BuildPolicy.MaxActiveBuildsPerUser - 1; i++)
+            await QueueOtherBuild();
+        if (fillLastSlotDuringLookup)
+            git.BeforeFetchIdentifier = QueueOtherBuild;
+        else
+            await QueueOtherBuild();
 
         using var browser = CreateBrowser(tester);
         await LogIn(browser, email, Password);
@@ -181,7 +229,9 @@ public class BuildUserLimitTests(ITestOutputHelper logs) : UnitTestBase(logs)
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains($"You already have {BuildPolicy.MaxActiveBuildsPerUser} builds in progress",
             await response.Content.ReadAsStringAsync());
-        Assert.Equal(BuildPolicy.MaxActiveBuildsPerUser, await BuildCount(conn, slug));
+        Assert.Equal(BuildPolicy.MaxActiveBuildsPerUser, await BuildCount(conn, otherSlug));
+        Assert.Equal(0, await BuildCount(conn, slug));
+        Assert.Equal(fillLastSlotDuringLookup ? 1 : 0, git.IdentifierFetchCount);
     }
 
     [Fact]
@@ -250,6 +300,8 @@ public class BuildUserLimitTests(ITestOutputHelper logs) : UnitTestBase(logs)
     {
         private readonly TaskCompletionSource _allEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _entered;
+        public int IdentifierFetchCount => Volatile.Read(ref _entered);
+        public Func<Task>? BeforeFetchIdentifier { get; set; }
         public const string Identifier = "UserLimit.TestPlugin";
         public string RepositoryUrl { get; } = $"https://github.com/user-limit-{Guid.NewGuid():N}/repository";
         public bool CanHandle(string repoUrl) => repoUrl == RepositoryUrl;
@@ -258,6 +310,8 @@ public class BuildUserLimitTests(ITestOutputHelper logs) : UnitTestBase(logs)
             if (Interlocked.Increment(ref _entered) >= requests)
                 _allEntered.TrySetResult();
             await _allEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (BeforeFetchIdentifier is { } beforeFetch)
+                await beforeFetch();
             return Identifier;
         }
         public Task<List<GitHubContributor>> GetContributorsAsync(string repoUrl, string pluginDir) => Task.FromResult(new List<GitHubContributor>());

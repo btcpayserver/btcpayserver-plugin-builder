@@ -392,6 +392,10 @@ public class ApiController(
         if (!ModelState.IsValid)
             return ValidationErrorResult(ModelState);
 
+        var userId = userManager.GetUserId(User)!;
+        if (!await conn.HasAvailableBuildSlot(userId))
+            return BuildLimitReached();
+
         try
         {
             var identifier = await buildService.FetchIdentifierFromCsprojAsync(
@@ -421,18 +425,14 @@ public class ApiController(
         try
         {
             acceptedBuildId = await conn.NewBuildWithinUserLimit(pluginSlug, model.ToBuildParameter(),
-                userManager.GetUserId(User)!, adminSettingsCache.IsGithubVerificationRequired);
+                userId, adminSettingsCache.IsGithubVerificationRequired);
         }
         catch (BuildServiceException)
         {
             return Forbid();
         }
         if (acceptedBuildId is not { } buildId)
-            return StatusCode(StatusCodes.Status429TooManyRequests, new
-            {
-                error = "too-many-active-builds",
-                message = $"You already have {BuildPolicy.MaxActiveBuildsPerUser} builds in progress. Wait for one to finish before starting another."
-            });
+            return BuildLimitReached();
 
         var buildUrl = Url.ActionLink(nameof(PluginController.Build), "Plugin",
             new { pluginSlug = pluginSlug.ToString(), buildId });
@@ -444,6 +444,15 @@ public class ApiController(
             ["pluginSlug"] = pluginSlug.ToString(),
             ["buildId"] = buildId,
             ["buildUrl"] = buildUrl
+        });
+    }
+
+    private IActionResult BuildLimitReached()
+    {
+        return StatusCode(StatusCodes.Status429TooManyRequests, new
+        {
+            error = "too-many-active-builds",
+            message = $"You already have {BuildPolicy.MaxActiveBuildsPerUser} builds in progress. Wait for one to finish before starting another."
         });
     }
 

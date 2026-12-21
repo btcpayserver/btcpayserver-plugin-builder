@@ -418,6 +418,15 @@ public static class NpgsqlConnectionExtensions
             }, tx) == 1;
     }
 
+    public static async Task<bool> HasAvailableBuildSlot(this NpgsqlConnection connection, string userId,
+        NpgsqlTransaction? tx = null)
+    {
+        var unfinished = await connection.ExecuteScalarAsync<int>(
+            "SELECT count(*) FROM builds WHERE triggered_by = @userId AND state = ANY(@states)",
+            new { userId, states = BuildStatesExtensions.UnfinishedEventNames }, tx);
+        return unfinished < BuildPolicy.MaxActiveBuildsPerUser;
+    }
+
     /// <returns>The new build id, or null when the user already has the maximum number of unfinished builds.</returns>
     public static async Task<long?> NewBuildWithinUserLimit(this NpgsqlConnection connection, PluginSlug pluginSlug,
         PluginBuildParameters buildParameters, string userId, bool requireGithubVerification = false)
@@ -445,10 +454,7 @@ public static class NpgsqlConnectionExtensions
         if (restriction is not null)
             throw new BuildServiceException(restriction);
 
-        var unfinished = await connection.ExecuteScalarAsync<int>(
-            "SELECT count(*) FROM builds WHERE triggered_by = @userId AND state = ANY(@states)",
-            new { userId, states = BuildStatesExtensions.UnfinishedEventNames }, tx);
-        if (unfinished >= BuildPolicy.MaxActiveBuildsPerUser)
+        if (!await connection.HasAvailableBuildSlot(userId, tx))
             return null;
 
         var buildId = await connection.NewBuild(pluginSlug, buildParameters, userId, tx);

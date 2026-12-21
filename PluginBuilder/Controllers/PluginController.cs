@@ -334,6 +334,10 @@ public class PluginController(
             return RedirectToAction("AccountDetails", "Account");
         }
 
+        var userId = userManager.GetUserId(User)!;
+        if (!await conn.HasAvailableBuildSlot(userId))
+            return BuildLimitReached(model);
+
         try
         {
             var identifier = await buildService.FetchIdentifierFromCsprojAsync(model.GitRepository, model.GitRef,
@@ -359,7 +363,7 @@ public class PluginController(
         try
         {
             acceptedBuildId = await conn.NewBuildWithinUserLimit(pluginSlug, model.ToBuildParameter(),
-                userManager.GetUserId(User)!, adminSettingsCache.IsGithubVerificationRequired);
+                userId, adminSettingsCache.IsGithubVerificationRequired);
         }
         catch (BuildServiceException ex)
         {
@@ -367,11 +371,7 @@ public class PluginController(
             return RedirectToAction("AccountDetails", "Account");
         }
         if (acceptedBuildId is not { } buildId)
-        {
-            TempData[TempDataConstant.WarningMessage] =
-                $"You already have {BuildPolicy.MaxActiveBuildsPerUser} builds in progress. Wait for one to finish before starting another.";
-            return View(model);
-        }
+            return BuildLimitReached(model);
 
         if (buildId == 0)
         {
@@ -386,6 +386,13 @@ public class PluginController(
 
         _ = buildService.Build(new FullBuildId(pluginSlug, buildId), isWhitelisted);
         return RedirectToAction(nameof(Build), new { pluginSlug = pluginSlug.ToString(), buildId });
+    }
+
+    private IActionResult BuildLimitReached(CreateBuildViewModel model)
+    {
+        TempData[TempDataConstant.WarningMessage] =
+            $"You already have {BuildPolicy.MaxActiveBuildsPerUser} builds in progress. Wait for one to finish before starting another.";
+        return View(model);
     }
 
     private IActionResult BuildsUnavailable()
