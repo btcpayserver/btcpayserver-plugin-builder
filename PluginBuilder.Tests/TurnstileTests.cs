@@ -250,15 +250,20 @@ public class TurnstileFormTests(ITestOutputHelper logs) : UnitTestBase(logs)
         }
     }
 
-    [Fact]
-    public async Task WhenOffRegistrationWorksAsBeforeAndNeitherFormShowsAWidget()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("test-site-key")]
+    public async Task WhenOffRegistrationWorksAsBeforeAndNeitherFormShowsAWidget(string? siteKey)
     {
         await using var tester = Create("TurnstileOff");
         tester.ReuseDatabase = false;
         tester.ConfigureServices = WithoutBackgroundServices;
+        tester.ConfigureApplication = app => app.Configuration["TURNSTILE_SITEKEY"] = siteKey;
         await tester.Start();
         await using var conn = await tester.GetService<DBConnectionFactory>().Open();
-        Assert.False(tester.GetService<ITurnstileVerifier>().Enabled);
+        var verifier = tester.GetService<ITurnstileVerifier>();
+        Assert.Equal(siteKey, verifier.SiteKey);
+        Assert.False(verifier.Enabled);
         using var client = BrowserClient(tester);
 
         var page = await (await client.GetAsync("/register")).Content.ReadAsStringAsync();
