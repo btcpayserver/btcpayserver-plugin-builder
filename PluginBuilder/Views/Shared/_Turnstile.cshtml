@@ -1,0 +1,10 @@
+@using PluginBuilder.Services
+@inject ITurnstileVerifier turnstile
+
+@if (turnstile.Enabled)
+{
+    <div class="form-group mt-3">
+        <div class="cf-turnstile" data-sitekey="@turnstile.SiteKey"></div>
+    </div>
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+}

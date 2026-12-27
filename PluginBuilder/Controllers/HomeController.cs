@@ -1,3 +1,4 @@
+using System.Net;
 using Dapper;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
@@ -270,20 +271,9 @@ public class HomeController(
             return RegistrationUnavailable();
 
         ViewData["ReturnUrl"] = returnUrl;
-        if (!ModelState.IsValid)
+        var signupIp = GetClientIp();
+        if (!ModelState.IsValid || !await VerifyTurnstileAsync(signupIp))
             return View(model);
-
-        // Public requests enter through nginx, which appends the connection IP to X-Forwarded-For.
-        // Forwarded-header middleware uses that last entry, ignoring earlier client-supplied values.
-        var signupIp = HttpContext.Connection.RemoteIpAddress;
-        if (signupIp?.IsIPv4MappedToIPv6 == true)
-            signupIp = signupIp.MapToIPv4();
-        if (turnstile.Enabled && !await turnstile.VerifyAsync(Request.Form[TurnstileVerifier.ResponseField].ToString(),
-                signupIp?.ToString(), HttpContext.RequestAborted))
-        {
-            ModelState.AddModelError("", "Please complete the human check and try again.");
-            return View(model);
-        }
 
         IdentityUser user = new() { UserName = model.Email, Email = model.Email };
         // Keep the account and its signup IP in the same transaction.
@@ -343,6 +333,27 @@ public class HomeController(
 
         await signInManager.SignInAsync(user, false);
         return RedirectToLocal(returnUrl);
+    }
+
+    private IPAddress? GetClientIp()
+    {
+        // Public requests enter through nginx, which appends the connection IP to X-Forwarded-For.
+        // Forwarded-header middleware uses that last entry, ignoring earlier client-supplied values.
+        var ip = HttpContext.Connection.RemoteIpAddress;
+        return ip?.IsIPv4MappedToIPv6 == true ? ip.MapToIPv4() : ip;
+    }
+
+    private async Task<bool> VerifyTurnstileAsync(IPAddress? clientIp)
+    {
+        if (!turnstile.Enabled)
+            return true;
+
+        var token = Request.HasFormContentType ? Request.Form[TurnstileVerifier.ResponseField].ToString() : null;
+        if (await turnstile.VerifyAsync(token, clientIp?.ToString(), HttpContext.RequestAborted))
+            return true;
+
+        ModelState.AddModelError(string.Empty, "Please complete the human check and try again.");
+        return false;
     }
 
     private IActionResult RegistrationUnavailable()
@@ -1003,7 +1014,7 @@ public class HomeController(
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> ForgotPassword(ForgotPasswordViewModel model)
     {
-        if (!ModelState.IsValid)
+        if (!ModelState.IsValid || !await VerifyTurnstileAsync(GetClientIp()))
             return View(model);
 
         var user = await userManager.FindByEmailAsync(model.Email);
