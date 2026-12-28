@@ -4,8 +4,8 @@ using PluginBuilder.DataModels;
 namespace PluginBuilder.Services;
 
 /// <summary>
-/// Cloudflare Turnstile on registration, so a scripted sign-up has to pass a human check. Off unless both
-/// PB_TURNSTILE_SITEKEY and PB_TURNSTILE_SECRET are set; when on, a token that cannot be verified is a refusal.
+/// Cloudflare Turnstile for registration and password recovery requests.
+/// Enabled only when both PB_TURNSTILE_SITEKEY and PB_TURNSTILE_SECRET are set.
 /// </summary>
 public interface ITurnstileVerifier
 {
@@ -50,13 +50,12 @@ public class TurnstileVerifier(IConfiguration configuration, IHttpClientFactory 
             var success = json.RootElement.ValueKind == JsonValueKind.Object &&
                           json.RootElement.TryGetProperty("success", out var value) && value.ValueKind == JsonValueKind.True;
             if (!success)
-                logger.LogInformation("Turnstile rejected a registration: {ErrorCodes}", ErrorCodes(json.RootElement));
+                logger.LogInformation("Turnstile rejected a challenge: {ErrorCodes}", ErrorCodes(json.RootElement));
             return success;
         }
         catch (Exception e) when (e is HttpRequestException or JsonException ||
                                   (e is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
-            // Unreachable, timed out or garbled: the check did not pass, so the registration does not either.
             logger.LogWarning(e, "Turnstile verification failed");
             return false;
         }

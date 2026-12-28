@@ -1,16 +1,19 @@
 using System.Net;
 using System.Text.RegularExpressions;
 using Dapper;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
-using PluginBuilder.HostedServices;
 using Microsoft.Extensions.Logging.Abstractions;
 using PluginBuilder.DataModels;
+using PluginBuilder.HostedServices;
 using PluginBuilder.Services;
 using Xunit;
 using Xunit.Abstractions;
+using static Microsoft.Playwright.Assertions;
 
 namespace PluginBuilder.Tests;
 
@@ -128,19 +131,25 @@ public class TurnstileVerifierTests
 }
 
 [Collection(nameof(NonParallelizableCollectionDefinition))]
-public class TurnstileRegistrationTests(ITestOutputHelper logs) : UnitTestBase(logs)
+public class TurnstileFormTests(ITestOutputHelper logs) : UnitTestBase(logs)
 {
-    [Fact]
-    public async Task WhenOnRegistrationNeedsAPassingCheck()
+    private ServerTester CreateWithTurnstile(FakeVerifier fake)
     {
-        var fake = new FakeVerifier();
-        await using var tester = Create("TurnstileOn");
+        var tester = Create("TurnstileOn");
         tester.ReuseDatabase = false;
         tester.ConfigureServices = services =>
         {
             WithoutBackgroundServices(services);
             services.Replace(ServiceDescriptor.Singleton<ITurnstileVerifier>(fake));
         };
+        return tester;
+    }
+
+    [Fact]
+    public async Task WhenOnRegistrationNeedsAPassingCheck()
+    {
+        var fake = new FakeVerifier();
+        await using var tester = CreateWithTurnstile(fake);
         await tester.Start();
         await using var conn = await tester.GetService<DBConnectionFactory>().Open();
         using var client = BrowserClient(tester);
@@ -170,19 +179,120 @@ public class TurnstileRegistrationTests(ITestOutputHelper logs) : UnitTestBase(l
     }
 
     [Fact]
-    public async Task WhenOffRegistrationWorksAsBeforeAndShowsNoWidget()
+    public async Task RejectedPasswordRecoveryIgnoresPostedFormSubmitted()
+    {
+        await using var tester = CreateWithTurnstile(new FakeVerifier());
+        await tester.Start();
+        using var client = BrowserClient(tester);
+        var page = await client.GetStringAsync("/forgotpassword");
+
+        using var response = await client.PostAsync("/forgotpassword", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["Email"] = "recover@example.com",
+            ["FormSubmitted"] = "true",
+            ["__RequestVerificationToken"] = AntiforgeryToken(page)
+        }));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var html = await response.Content.ReadAsStringAsync();
+        Assert.Contains("Please complete the human check and try again.", html);
+        Assert.DoesNotContain("If an account exists for the email address you entered", html);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PasswordRecoveryChecksTurnstileBeforeLookingUpTheAccount(bool registered)
+    {
+        var fake = new FakeVerifier();
+        await using var tester = new PlaywrightTester(Log, CreateWithTurnstile(fake));
+        var tokensAtLookup = new List<string?>();
+        tester.Server.ConfigureServices += services => services.AddScoped<IUserStore<IdentityUser>>(provider =>
+            new ObservedUserStore(provider.GetRequiredService<IdentityDbContext<IdentityUser>>(),
+                () => tokensAtLookup.Add(fake.Tokens.LastOrDefault())));
+        await tester.StartAsync();
+        await tester.ConfigureMailpitSmtp();
+        var email = $"recover-{Guid.NewGuid():N}@example.com";
+        if (registered)
+            await tester.CreateConfirmedUser(email);
+
+        // Simulate the widget adding its hidden field and let the browser submit the form.
+        var page = tester.Page!;
+        await page.RouteAsync("https://challenges.cloudflare.com/turnstile/v0/api.js", route => route.FulfillAsync(new()
+        {
+            ContentType = "application/javascript",
+            Body = """
+                document.querySelector('.cf-turnstile').innerHTML = '<input type="hidden" name="cf-turnstile-response">';
+                """
+        }));
+        await tester.GoToUrl("/forgotpassword");
+        await page.FillAsync("#Email", email);
+        var responseField = page.Locator(
+            "form[action='/forgotpassword'] .cf-turnstile[data-sitekey='test-site-key'] input[name='cf-turnstile-response']");
+
+        async Task Submit(string? token)
+        {
+            if (token is null)
+                await responseField.EvaluateAsync("input => input.remove()");
+            else
+                await responseField.EvaluateAsync("(input, token) => input.value = token", token);
+            await page.ClickAsync("#ResetPassword");
+        }
+
+        using var mailpit = tester.Server.GetMailPitClient();
+        tokensAtLookup.Clear();
+        foreach (var token in new[] { null, "bad-token" })
+        {
+            await Submit(token);
+            await Expect(page.Locator(".validation-summary-errors")).ToContainTextAsync("Please complete the human check and try again.");
+            Assert.Empty(tokensAtLookup);
+            Assert.Empty((await mailpit.Search($"to:\"{email}\"")).Messages);
+        }
+
+        await Submit(FakeVerifier.PassingToken);
+        await Expect(page.Locator("body")).ToContainTextAsync("If an account exists for the email address you entered");
+        await Expect(page.Locator(".cf-turnstile")).ToHaveCountAsync(0);
+        Assert.Equal(new[] { null, "bad-token", FakeVerifier.PassingToken }, fake.Tokens);
+        Assert.Equal(FakeVerifier.PassingToken, Assert.Single(tokensAtLookup));
+        var messages = (await mailpit.Search($"to:\"{email}\"")).Messages;
+        if (registered)
+            Assert.Equal("Reset your password on BTCPay Server Plugin Builder", Assert.Single(messages).Subject);
+        else
+            Assert.Empty(messages);
+    }
+
+    private sealed class ObservedUserStore(IdentityDbContext<IdentityUser> db, Action onLookup)
+        : UserStore<IdentityUser, IdentityRole, IdentityDbContext<IdentityUser>>(db)
+    {
+        public override Task<IdentityUser?> FindByEmailAsync(string normalizedEmail, CancellationToken cancellationToken = default)
+        {
+            onLookup();
+            return base.FindByEmailAsync(normalizedEmail, cancellationToken);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("test-site-key")]
+    public async Task WhenOffRegistrationWorksAsBeforeAndNeitherFormShowsAWidget(string? siteKey)
     {
         await using var tester = Create("TurnstileOff");
         tester.ReuseDatabase = false;
         tester.ConfigureServices = WithoutBackgroundServices;
+        tester.ConfigureApplication = app => app.Configuration["TURNSTILE_SITEKEY"] = siteKey;
         await tester.Start();
         await using var conn = await tester.GetService<DBConnectionFactory>().Open();
-        Assert.False(tester.GetService<ITurnstileVerifier>().Enabled);
+        var verifier = tester.GetService<ITurnstileVerifier>();
+        Assert.Equal(siteKey, verifier.SiteKey);
+        Assert.False(verifier.Enabled);
         using var client = BrowserClient(tester);
 
         var page = await (await client.GetAsync("/register")).Content.ReadAsStringAsync();
         Assert.DoesNotContain("cf-turnstile", page);
         Assert.DoesNotContain("challenges.cloudflare.com", page);
+        var recovery = await client.GetStringAsync("/forgotpassword");
+        Assert.DoesNotContain("cf-turnstile", recovery);
+        Assert.DoesNotContain("challenges.cloudflare.com", recovery);
 
         var email = $"turnstile-off-{Guid.NewGuid():N}@example.com";
         using var response = await client.PostAsync("/register", Form(email, AntiforgeryToken(page), null));
@@ -190,7 +300,7 @@ public class TurnstileRegistrationTests(ITestOutputHelper logs) : UnitTestBase(l
         Assert.True(await UserExists(conn, email));
     }
 
-    // Registration needs only the database: drop the other hosted services (storage, builds), as the admin API tests do.
+    // These forms need only the database, not background services for storage or builds.
     private static void WithoutBackgroundServices(IServiceCollection services)
     {
         foreach (var service in services.Where(s => s.ServiceType == typeof(IHostedService) && s.ImplementationType != typeof(DatabaseStartupHostedService)).ToArray())
