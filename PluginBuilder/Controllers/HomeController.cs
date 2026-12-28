@@ -119,7 +119,7 @@ public class HomeController(
 
     [AllowAnonymous]
     [HttpPost("/login")]
-    [EnableRateLimiting(Policies.PublicApiRateLimit)]
+    [EnableRateLimiting(Policies.LoginRateLimit)]
     public async Task<IActionResult> Login(LoginViewModel model, string? returnUrl = null)
     {
         ViewData["ReturnUrl"] = returnUrl;
@@ -184,7 +184,7 @@ public class HomeController(
 
     [AllowAnonymous]
     [HttpPost("/login/2fa")]
-    [EnableRateLimiting(Policies.PublicApiRateLimit)]
+    [EnableRateLimiting(Policies.TwoFactorRateLimit)]
     public async Task<IActionResult> LoginWith2fa(LoginWith2faViewModel model, string? returnUrl = null)
     {
         ViewData["ReturnUrl"] = returnUrl;
@@ -218,7 +218,7 @@ public class HomeController(
 
     [AllowAnonymous]
     [HttpPost("/login/recovery-code")]
-    [EnableRateLimiting(Policies.PublicApiRateLimit)]
+    [EnableRateLimiting(Policies.TwoFactorRateLimit)]
     public async Task<IActionResult> LoginWithRecoveryCode(LoginWithRecoveryCodeViewModel model, string? returnUrl = null)
     {
         ViewData["ReturnUrl"] = returnUrl;
@@ -968,7 +968,7 @@ public class HomeController(
 
     [AllowAnonymous]
     [HttpPost("/passwordreset")]
-    [EnableRateLimiting(Policies.PublicApiRateLimit)]
+    [EnableRateLimiting(Policies.PasswordResetRateLimit)]
     public async Task<IActionResult> PasswordReset(PasswordResetViewModel model)
     {
         if (!ModelState.IsValid)
@@ -1010,7 +1010,7 @@ public class HomeController(
 
     [AllowAnonymous]
     [HttpPost("/forgotpassword")]
-    [EnableRateLimiting(Policies.PublicApiRateLimit)]
+    [EnableRateLimiting(Policies.ForgotPasswordRateLimit)]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> ForgotPassword(ForgotPasswordViewModel model)
     {

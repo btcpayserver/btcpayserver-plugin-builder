@@ -14,6 +14,8 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using PluginBuilder.Controllers.Logic;
+using PluginBuilder.DataModels;
 using PluginBuilder.HostedServices;
 using PluginBuilder.Services;
 using PluginBuilder.Util;
@@ -565,6 +567,89 @@ public class TwoFactorTests(ITestOutputHelper logs) : UnitTestBase(logs)
         await LogOut(client);
         var afterDisable = await PasswordStep(client, email, Password);
         Assert.DoesNotContain("/login/2fa", afterDisable);
+        await AssertSignedIn(client);
+    }
+
+    [Fact]
+    public async Task ExhaustingThePasswordResetLimitDoesNotBlockTwoFactorLogin()
+    {
+        await using var tester = await StartServer("TwoFactorResetLimit");
+        var email = $"2fa-reset-{Guid.NewGuid():N}@example.com";
+        var (_, key, _) = await CreateTwoFactorAccount(tester, email);
+        using var client = HttpTestHelpers.CreateBrowser(tester);
+        var reset = await Page(client, $"/passwordreset?email={Uri.EscapeDataString(email)}&code=unused");
+
+        for (var i = 0; i < 5; i++)
+        {
+            using var allowed = await Post(client, "/passwordreset", reset);
+            Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        }
+        using var blocked = await Post(client, "/passwordreset", reset);
+        Assert.Equal(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+
+        var authenticator = await Page(client, await PasswordStep(client, email, Password));
+        using var accepted = await Post(client, "/login/2fa", authenticator, ("TwoFactorCode", Totp(key)));
+        Assert.Equal(HttpStatusCode.Redirect, accepted.StatusCode);
+        await AssertSignedIn(client);
+    }
+
+    [Fact]
+    public async Task AuthenticatorAndRecoveryCodesShareOneLimitPerIp()
+    {
+        await using var tester = await StartServer("TwoFactorSharedLimit");
+        var email = $"2fa-limit-{Guid.NewGuid():N}@example.com";
+        var (_, key, codes) = await CreateTwoFactorAccount(tester, email);
+        using var client = HttpTestHelpers.CreateBrowser(tester);
+        client.DefaultRequestHeaders.Accept.ParseAdd("text/html");
+        var authenticator = await Page(client, await PasswordStep(client, email, Password));
+        var recovery = await Page(client, "/login/recovery-code");
+
+        // Empty forms consume permits without counting as failed codes toward account lockout.
+        for (var i = 0; i < 5; i++)
+        {
+            using var allowed = i % 2 == 0
+                ? await Post(client, "/login/2fa", authenticator)
+                : await Post(client, "/login/recovery-code", recovery);
+            Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        }
+
+        using var blockedRecovery = await Post(client, "/login/recovery-code", recovery, ("RecoveryCode", codes[0]));
+        Assert.Equal(HttpStatusCode.TooManyRequests, blockedRecovery.StatusCode);
+        using var blockedAuthenticator = await Post(client, "/login/2fa", authenticator, ("TwoFactorCode", Totp(key)));
+        Assert.Equal(HttpStatusCode.TooManyRequests, blockedAuthenticator.StatusCode);
+        await AssertSignedOut(client);
+
+        client.DefaultRequestHeaders.Add("X-Forwarded-For", "192.0.2.10");
+        using var accepted = await Post(client, "/login/recovery-code", recovery, ("RecoveryCode", codes[0]));
+        Assert.Equal(HttpStatusCode.Redirect, accepted.StatusCode);
+        await AssertSignedIn(client);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExhaustingThePublicRateLimitDoesNotBlockTwoFactorLogin(bool recoveryCode)
+    {
+        await using var tester = await StartServer("TwoFactorRateLimit");
+        await using (var conn = await tester.GetService<DBConnectionFactory>().Open())
+        {
+            await conn.SettingsSetAsync(SettingsKeys.RateLimitPermitLimit, "1");
+            await tester.GetService<AdminSettingsCache>().RefreshRateLimitSettings(conn);
+        }
+
+        var email = $"2fa-limit-{Guid.NewGuid():N}@example.com";
+        var (_, key, codes) = await CreateTwoFactorAccount(tester, email);
+        using var client = HttpTestHelpers.CreateBrowser(tester);
+        using var allowed = await client.GetAsync("/public/plugins");
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        using var blocked = await client.GetAsync("/public/plugins");
+        Assert.Equal(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+
+        Assert.StartsWith("/login/2fa", await PasswordStep(client, email, Password));
+        var path = recoveryCode ? "/login/recovery-code" : "/login/2fa";
+        var field = recoveryCode ? "RecoveryCode" : "TwoFactorCode";
+        using var accepted = await Post(client, path, await Page(client, path), (field, recoveryCode ? codes[0] : Totp(key)));
+        Assert.Equal(HttpStatusCode.Redirect, accepted.StatusCode);
         await AssertSignedIn(client);
     }
 
