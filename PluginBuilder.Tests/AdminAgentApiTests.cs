@@ -792,7 +792,8 @@ public class AdminAgentApiTests(ITestOutputHelper logs) : UnitTestBase(logs)
             "SELECT EXISTS(SELECT 1 FROM admin_account_locks WHERE user_id = @id)", new { id = admin.Id }));
         Assert.Equal(HttpStatusCode.Unauthorized, (await issuer.GetAsync("/api/v1/admin/me")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await issuer.GetAsync("/api/v1/admin/access-tokens")).StatusCode);
-        // The correct password stays locked in the browser too; only the independent token keeps working.
+        // Use a fresh IP so this checks the account lockout even after exhausting the login rate limit.
+        browser.DefaultRequestHeaders.Add("X-Forwarded-For", "192.0.2.10");
         var login = await browser.GetStringAsync("/login");
         using var deniedLogin = await browser.PostAsync("/login", new FormUrlEncodedContent(new Dictionary<string, string>
         {

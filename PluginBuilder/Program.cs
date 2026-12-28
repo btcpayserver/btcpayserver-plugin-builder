@@ -18,6 +18,7 @@ using Newtonsoft.Json;
 using Npgsql;
 using PluginBuilder.Authentication;
 using PluginBuilder.Configuration;
+using PluginBuilder.Controllers;
 using PluginBuilder.Controllers.Logic;
 using PluginBuilder.DataModels;
 using PluginBuilder.Filters;
@@ -299,18 +300,55 @@ public class Program
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
             options.OnRejected = async (context, cancellationToken) =>
             {
-                context.HttpContext.Response.ContentType = "application/json";
-                await context.HttpContext.Response.WriteAsJsonAsync(new
+                var http = context.HttpContext;
+                if (http.GetEndpoint()?.Metadata.GetMetadata<ApiControllerAttribute>() is null && PrefersHtml(http.Request))
+                {
+                    // A wildcard can select HTML without an explicit text/html entry.
+                    http.Items[UIErrorController.RenderHtmlKey] = true;
+                    return;
+                }
+
+                http.Response.ContentType = "application/json";
+                await http.Response.WriteAsJsonAsync(new
                 {
                     code = "429",
                     message = "Too many requests. Please try again later."
                 }, cancellationToken);
             };
+
+            static bool PrefersHtml(HttpRequest request)
+            {
+                var accept = request.GetTypedHeaders().Accept ?? [];
+
+                double? Quality(string range)
+                {
+                    double? best = null;
+                    foreach (var type in accept)
+                    {
+                        if (type.MediaType.Equals(range, StringComparison.OrdinalIgnoreCase))
+                            best = Math.Max(best ?? 0, type.Quality ?? 1);
+                    }
+                    return best;
+                }
+
+                var any = Quality("*/*") ?? 0;
+                var html = Quality("text/html") ?? Quality("text/*") ?? any;
+                var json = Quality("application/json") ?? Quality("application/*") ?? any;
+                return html > json;
+            }
+
+            static string ClientIp(HttpContext context) => context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+            foreach (var (policy, limit) in Policies.GetAuthRateLimits())
+            {
+                options.AddPolicy(policy, context =>
+                    RateLimitPartition.GetTokenBucketLimiter(ClientIp(context), _ => limit));
+            }
+
             options.AddPolicy(Policies.PublicApiRateLimit, httpContext =>
             {
                 var cache = httpContext.RequestServices.GetRequiredService<AdminSettingsCache>();
-                var clientIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-                return RateLimitPartition.GetFixedWindowLimiter(clientIp, _ => new FixedWindowRateLimiterOptions
+                return RateLimitPartition.GetFixedWindowLimiter(ClientIp(httpContext), _ => new FixedWindowRateLimiterOptions
                 {
                     PermitLimit = cache.RateLimitPermitLimit,
                     Window = TimeSpan.FromSeconds(cache.RateLimitWindowSeconds),
@@ -326,8 +364,7 @@ public class Program
                 // multi-vendor BTC Map import-RPC lane (PR #226) since that path
                 // forwards into a moderator review queue and rate-limit is the
                 // primary spam control on the public endpoint.
-                var clientIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-                return RateLimitPartition.GetFixedWindowLimiter(clientIp, _ => new FixedWindowRateLimiterOptions
+                return RateLimitPartition.GetFixedWindowLimiter(ClientIp(httpContext), _ => new FixedWindowRateLimiterOptions
                 {
                     PermitLimit = 3,
                     Window = TimeSpan.FromHours(24),

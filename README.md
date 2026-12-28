@@ -19,7 +19,7 @@ covers host preparation, firewall rules, deployment and migration.
 
 ## Configuration
 
-All parameters are configured via environment variables.
+The application reads the following environment variables.
 
 * `PB_POSTGRES`: Connection to a postgres database (example: `User ID=postgres;Include Error Detail=true;Host=127.0.0.1;Port=61932;Database=btcpayplugin`)
 * `PB_STORAGE_CONNECTION_STRING`: Connection string to azure storage to store build results (example: `BlobEndpoint=http://127.0.0.1:32827/satoshi;AccountName=satoshi;AccountKey=Rxb41pUHRe+ibX5XS311tjXpjvu7mVi2xYJvtmq1j2jlUpN+fY/gkzyBMjqwzgj42geXGdYSbPEcu5i5wjSjPw==`)
@@ -31,6 +31,26 @@ All parameters are configured via environment variables.
 * `PB_TURNSTILE_SITEKEY` and `PB_TURNSTILE_SECRET` enable server-side Cloudflare Turnstile verification on the public registration and forgot-password forms when both are set. Leave either key unset to disable Turnstile for both forms.
 * `ASPNETCORE_URLS`: The url the web server will be listening (example: `http://127.0.0.1:8080`)
 * `XDG_CONFIG_HOME`: Parent of the application's persistent data directory on Linux (example: `/datadir`, resulting in `/datadir/BTCPayServer-PluginBuilder`). Keep deployment mounts, including the private broker-download buffer, aligned with this setting.
+
+### Rate limits
+
+In the admin Settings Editor, `RateLimitPermitLimit` and `RateLimitWindowSeconds` control
+the shared public limit (default 30 requests per IP every 60 seconds). It still applies
+to registration, the plugin directory, rate-limited public API endpoints, and `/health`.
+
+After upgrading, the following POST requests no longer use those settings. Each row
+has its own built-in quota per IP on each application instance. Authenticator and
+recovery codes share the second-factor quota.
+
+| POST path | Maximum burst | Refill |
+| --- | ---: | --- |
+| `/forgotpassword` | 3 | 1 request every 60 seconds |
+| `/passwordreset` | 5 | 1 request every 12 seconds |
+| `/login` | 5 | 1 request every 12 seconds |
+| `/login/2fa` and `/login/recovery-code` | 5 | 1 request every 12 seconds |
+
+If your deployment relies on a stricter limit for these requests, configure it at
+the reverse proxy before upgrading.
 
 ## API
 
