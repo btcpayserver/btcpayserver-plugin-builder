@@ -178,6 +178,27 @@ public class TurnstileFormTests(ITestOutputHelper logs) : UnitTestBase(logs)
         Assert.Equal(new[] { null, "bad-token", FakeVerifier.PassingToken }, fake.Tokens);
     }
 
+    [Fact]
+    public async Task RejectedPasswordRecoveryIgnoresPostedFormSubmitted()
+    {
+        await using var tester = CreateWithTurnstile(new FakeVerifier());
+        await tester.Start();
+        using var client = BrowserClient(tester);
+        var page = await client.GetStringAsync("/forgotpassword");
+
+        using var response = await client.PostAsync("/forgotpassword", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["Email"] = "recover@example.com",
+            ["FormSubmitted"] = "true",
+            ["__RequestVerificationToken"] = AntiforgeryToken(page)
+        }));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var html = await response.Content.ReadAsStringAsync();
+        Assert.Contains("Please complete the human check and try again.", html);
+        Assert.DoesNotContain("If an account exists for the email address you entered", html);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
