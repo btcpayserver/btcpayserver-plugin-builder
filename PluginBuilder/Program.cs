@@ -9,8 +9,6 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Infrastructure;
-using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
@@ -106,14 +104,14 @@ public class Program
 
     public void Configure(WebApplication app)
     {
-        // ForwardedHeaders.All + cleared KnownNetworks/KnownProxies is required because proxy IPs are dynamic
+        // ForwardedHeaders.All + cleared KnownIPNetworks/KnownProxies is required because proxy IPs are dynamic
         // in Docker (populating KnownProxies would create a circular dependency in docker-compose).
         // This means X-Forwarded-Host is trusted from any source. Host header poisoning is mitigated by:
         // 1. nginx explicitly setting X-Forwarded-Host (see btcpayserver-plugin-builder-infra/nginx.tmpl)
         // 2. PB_ALLOWEDHOSTS env var restricting accepted hostnames via HostFilteringMiddleware
         // https://github.com/btcpayserver/btcpayserver-plugin-builder-infra/pull/2
         ForwardedHeadersOptions forwardingOptions = new() { ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto };
-        forwardingOptions.KnownNetworks.Clear();
+        forwardingOptions.KnownIPNetworks.Clear();
         forwardingOptions.KnownProxies.Clear();
         forwardingOptions.ForwardedHeaders = ForwardedHeaders.All;
         app.UseForwardedHeaders(forwardingOptions);
@@ -285,12 +283,6 @@ public class Program
         services.AddScoped<BuildAccessLogic>();
         services.AddScoped<ReferrerNavigationService>();
         services.AddHttpContextAccessor();
-        services.AddSingleton<IActionContextAccessor, ActionContextAccessor>();
-        services.AddScoped<IUrlHelper>(sp =>
-        {
-            var actionContext = sp.GetRequiredService<IActionContextAccessor>().ActionContext;
-            return new UrlHelper(actionContext);
-        });
         services.AddScoped<PluginOwnershipService>();
         services.AddScoped<VersionLifecycleService>();
         services.AddSingleton<BtcMapsService>();
