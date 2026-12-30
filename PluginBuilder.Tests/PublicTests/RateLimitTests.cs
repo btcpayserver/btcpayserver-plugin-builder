@@ -1,6 +1,15 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Encodings.Web;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Newtonsoft.Json.Linq;
+using PluginBuilder.Authentication;
 using PluginBuilder.Controllers.Logic;
 using PluginBuilder.DataModels;
 using PluginBuilder.Services;
@@ -13,6 +22,7 @@ namespace PluginBuilder.Tests.PublicTests;
 public class RateLimitTests(ITestOutputHelper logs) : UnitTestBase(logs)
 {
     private const string PluginUpdatesEndpoint = "/api/v1/plugins/updates";
+    private const string AuthPolicyHeader = "X-Test-Policy-At-Authentication";
 
     [Theory]
     [InlineData("/public/plugins", "GET")]
@@ -49,6 +59,16 @@ public class RateLimitTests(ITestOutputHelper logs) : UnitTestBase(logs)
         var limit = Assert.Single(Policies.GetAuthRateLimits(), item => item.Name == policy).Options;
         Assert.Equal(1, limit.TokensPerPeriod);
         Assert.Equal(TimeSpan.FromSeconds(refillSeconds), limit.ReplenishmentPeriod);
+    }
+
+    [Fact]
+    public void BuildCreateLimit_AllowsFiveRequestsWithOneTokenRefilledPerSecondAndNoQueue()
+    {
+        var limit = Policies.GetBuildCreateRateLimit();
+        Assert.Equal(5, limit.TokenLimit);
+        Assert.Equal(1, limit.TokensPerPeriod);
+        Assert.Equal(TimeSpan.FromSeconds(1), limit.ReplenishmentPeriod);
+        Assert.Equal(0, limit.QueueLimit);
     }
 
     [Fact]
@@ -142,6 +162,63 @@ public class RateLimitTests(ITestOutputHelper logs) : UnitTestBase(logs)
         }
         using var blocked = await Submit();
         await AssertRateLimitJson(blocked);
+    }
+
+    [Fact]
+    public async Task BuildCreationRateLimit_RejectsBeforeAuthenticationAndSharesQuotaAcrossSlugsAndCredentials()
+    {
+        await using var tester = Create();
+        tester.ReuseDatabase = false;
+        tester.ConfigureServices = services => services.PostConfigure<AuthenticationOptions>(options =>
+            options.SchemeMap[PluginBuilderAuthenticationSchemes.BasicAuth].HandlerType =
+                typeof(RecordingBasicAuthenticationHandler));
+        await tester.Start();
+
+        async Task<HttpStatusCode> Send(int i, string method = "POST", string? ip = null)
+        {
+            using var client = tester.CreateHttpClient();
+            if (i % 2 == 0)
+                client.SetBasicAuth($"user-{i}", "fixture");
+            else
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+                    "Bearer", $"{PublisherTokenAuthenticationHandler.Prefix}{i:x64}");
+            if (ip is not null)
+                client.DefaultRequestHeaders.Add("X-Forwarded-For", ip);
+
+            using var response = await SendRequest(client, $"/api/v1/plugins/fixture-{i}/builds", method);
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                var policy = Assert.Single(response.Headers.GetValues(AuthPolicyHeader));
+                Assert.Equal(method == "POST" ? Policies.BuildCreateRateLimit : "none", policy);
+            }
+            else
+            {
+                await AssertRateLimitJson(response);
+                Assert.False(response.Headers.Contains(AuthPolicyHeader));
+            }
+            return response.StatusCode;
+        }
+
+        // Each scheme sends exactly one burst. Separate quotas would admit every request.
+        const int burst = 5;
+        var statuses = await Task.WhenAll(Enumerable.Range(0, 2 * burst).Select(i => Send(i)));
+        Assert.True(statuses.Count(s => s == HttpStatusCode.Unauthorized) >= burst);
+        Assert.Contains(HttpStatusCode.TooManyRequests, statuses);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, await Send(0, "GET"));
+        Assert.Equal(HttpStatusCode.Unauthorized, await Send(0, ip: "192.0.2.10"));
+    }
+
+    private sealed class RecordingBasicAuthenticationHandler(
+        IOptionsMonitor<PluginBuilderAuthenticationOptions> options, ILoggerFactory logger)
+        : AuthenticationHandler<PluginBuilderAuthenticationOptions>(options, logger, UrlEncoder.Default)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var policy = Context.GetEndpoint()?.Metadata.GetMetadata<EnableRateLimitingAttribute>();
+            Response.Headers.Append(AuthPolicyHeader, policy?.PolicyName ?? "none");
+            return Task.FromResult(AuthenticateResult.Fail("Fixture credentials rejected."));
+        }
     }
 
     private static async Task AssertRateLimitHtml(HttpResponseMessage blocked)

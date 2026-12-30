@@ -116,6 +116,8 @@ public class BuildUserLimitTests(ITestOutputHelper logs) : UnitTestBase(logs)
             new { identifier = GatedGitProvider.Identifier, slug = slug.ToString() });
         using var owner = CreateBrowser(tester).SetBasicAuth(ownerEmail, Password);
         using var coOwner = CreateBrowser(tester).SetBasicAuth(coOwnerEmail, Password);
+        // Keep the owner's final submission independent of the per-IP refill timer.
+        coOwner.DefaultRequestHeaders.Add("X-Forwarded-For", "192.0.2.10");
 
         try
         {

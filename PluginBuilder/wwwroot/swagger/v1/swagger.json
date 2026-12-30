@@ -3944,11 +3944,18 @@
             }
           },
           "429": {
-            "description": "The account already has the maximum number of builds in progress (`too-many-active-builds`)",
+            "description": "The per-IP rate limit for creating builds was reached before authentication, or the authenticated account already has the maximum number of builds in progress (`too-many-active-builds`). The per-IP quota is shared across plugin slugs.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/RateLimitResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
                 }
               }
             }
@@ -4538,7 +4545,7 @@
       },
       "RateLimitResponse": {
         "type": "object",
-        "description": "Returned with status 429 when the public rate limit is reached.",
+        "description": "Returned with status 429 when a per-IP request rate limit is reached.",
         "properties": {
           "code": {
             "type": "string",

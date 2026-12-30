@@ -81,6 +81,23 @@ public class PublisherApiDocumentationTests
     }
 
     [Fact]
+    public void CreateBuildDocumentsBothTooManyRequestsResponses()
+    {
+        var response = Spec["paths"]!["/plugins/{pluginSlug}/builds"]!["post"]!["responses"]!["429"]!;
+        var schema = Assert.IsType<JObject>(response["content"]!["application/json"]!["schema"]);
+        var alternatives = Assert.IsType<JArray>(schema["anyOf"]);
+        Assert.Equal(new[]
+        {
+            "#/components/schemas/ErrorResponse",
+            "#/components/schemas/RateLimitResponse"
+        }, alternatives.Select(item => item.Value<string>("$ref")).Order().ToArray());
+
+        var description = response.Value<string>("description");
+        Assert.NotNull(description);
+        Assert.Contains("too-many-active-builds", description);
+    }
+
+    [Fact]
     public void EveryReferenceResolves()
     {
         var schemas = (JObject)Spec["components"]!["schemas"]!;

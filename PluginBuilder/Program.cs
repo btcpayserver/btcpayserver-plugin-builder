@@ -337,6 +337,11 @@ public class Program
                     RateLimitPartition.GetTokenBucketLimiter(ClientIp(context), _ => limit));
             }
 
+            // Protect the database lookup in publisher authentication. The limiter runs
+            // before authentication and shares each client's quota across plugin slugs.
+            options.AddPolicy(Policies.BuildCreateRateLimit, context =>
+                RateLimitPartition.GetTokenBucketLimiter(ClientIp(context), _ => Policies.GetBuildCreateRateLimit()));
+
             options.AddPolicy(Policies.PublicApiRateLimit, httpContext =>
             {
                 var cache = httpContext.RequestServices.GetRequiredService<AdminSettingsCache>();
