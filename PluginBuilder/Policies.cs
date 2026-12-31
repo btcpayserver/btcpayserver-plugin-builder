@@ -11,6 +11,7 @@ public class Policies
     public const string LoginRateLimit = "LoginRateLimit";
     public const string TwoFactorRateLimit = "TwoFactorRateLimit";
     public const string BtcMapsSubmitRateLimit = "BtcMapsSubmitRateLimit";
+    public const string BuildCreateRateLimit = "BuildCreateRateLimit";
 
     // Each step has its own quota. Authenticator and recovery codes share the second step.
     public static IEnumerable<(string Name, TokenBucketRateLimiterOptions Options)> GetAuthRateLimits()
@@ -19,13 +20,15 @@ public class Policies
         yield return (PasswordResetRateLimit, Limit(perMinute: 5, burst: 5));
         yield return (LoginRateLimit, Limit(perMinute: 5, burst: 5));
         yield return (TwoFactorRateLimit, Limit(perMinute: 5, burst: 5));
-
-        static TokenBucketRateLimiterOptions Limit(int perMinute, int burst) => new()
-        {
-            TokenLimit = burst,
-            TokensPerPeriod = 1,
-            ReplenishmentPeriod = TimeSpan.FromSeconds(60d / perMinute),
-            QueueLimit = 0
-        };
     }
+
+    public static TokenBucketRateLimiterOptions GetBuildCreateRateLimit() => Limit(perMinute: 60, burst: 5);
+
+    private static TokenBucketRateLimiterOptions Limit(int perMinute, int burst) => new()
+    {
+        TokenLimit = burst,
+        TokensPerPeriod = 1,
+        ReplenishmentPeriod = TimeSpan.FromSeconds(60d / perMinute),
+        QueueLimit = 0
+    };
 }

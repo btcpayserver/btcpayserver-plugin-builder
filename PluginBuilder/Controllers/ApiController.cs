@@ -358,6 +358,7 @@ public class ApiController(
             new { plugin_slug = pluginSlug.ToString(), version = version.VersionParts });
     }
 
+    [EnableRateLimiting(Policies.BuildCreateRateLimit)]
     [HttpPost("plugins/{pluginSlug}/builds")]
     public async Task<IActionResult> CreateBuild(
         [ModelBinder(typeof(PluginSlugModelBinder))]
